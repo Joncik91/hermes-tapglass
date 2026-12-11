@@ -13,7 +13,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("\npermissions:\n  contents: read\n\n", CI)
         self.assertEqual(len(re.findall(r"^\s*permissions:", CI, re.M)), 1)
         triggers = re.search(r"^on:\n((?:  .*\n)+)", CI, re.M).group(1)
-        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["push", "pull_request"])
+        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["push", "pull_request", "workflow_call"])
+        self.assertIn('  push:\n    branches: ["**"]\n', CI)
         self.assertNotIn("pull_request_target", CI)
 
     def test_C1_every_action_is_pinned_to_a_commit(self):

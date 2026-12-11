@@ -1,0 +1,37 @@
+name: release
+
+# A version tag runs the whole CI, then publishes a release naming the commit to install. Nothing is deployed.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag is not vX.Y.Z" >&2; exit 1; }
+          grep -qxF "version: ${tag#v}" plugin.yaml || { echo "plugin.yaml version differs from the tag" >&2; exit 1; }
+          sha="$(git rev-parse 'HEAD^{commit}')"
+          gh release create "$tag" --verify-tag --title "$tag" --notes "Install: hermes plugins install $GH_REPO --ref $sha"
