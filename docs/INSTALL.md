@@ -1,0 +1,107 @@
+# Install and set up
+
+Back to the [README](../README.md). Settings: [CONFIG.md](CONFIG.md). Problems: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## Requirements
+
+- Hermes 0.22.5 or newer, with its Telegram platform already working.
+- [Tailscale](https://tailscale.com/) on this machine and on your phone, with
+  MagicDNS and HTTPS certificates enabled for your tailnet.
+- The Telegram app on your phone.
+
+Tapglass runs inside the Hermes gateway. It needs no root, no second service
+and no secret of its own.
+
+## Install
+
+Pick the commit you want to run, then:
+
+```sh
+hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable
+```
+
+`SHA` is the full 40-character commit id. `--yes-deps` accepts the one Python
+dependency, `cryptography`.
+
+## Set up Tailscale Serve
+
+Serve gives the viewer an HTTPS address that only your tailnet can reach.
+**Never turn on Funnel for this port**, and **never `tailscale serve reset`**
+(it removes every share on the machine, not only this one).
+
+### Linux (tested live)
+
+```sh
+sudo tailscale serve --bg 8787
+tailscale serve status
+```
+
+Run it with `sudo`. Do **not** make the account that runs Hermes a Tailscale
+"operator" to avoid `sudo`: an operator can also expose ports to the public
+internet, and your agent runs as that account.
+
+### macOS (not yet tested)
+
+```sh
+tailscale serve --bg 8787
+tailscale serve status
+```
+
+### Windows (not yet tested)
+
+In a terminal (use an Administrator terminal if it is refused):
+
+```sh
+tailscale serve --bg 8787
+tailscale serve status
+```
+
+`serve status` shows your address, such as
+`https://MACHINE.TAILNET.ts.net`. You need it in the next step, copied exactly as
+shown (lower case; an upper-case address is refused).
+
+### If port 443 is already in use
+
+`tailscale serve status` lists what your machine already shares. Do not replace
+an existing share. Give Tapglass its own HTTPS port instead, and put that port in
+the address you configure below:
+
+```sh
+sudo tailscale serve --bg --https=8443 8787
+```
+
+The address then ends in `:8443` (for example `https://MACHINE.TAILNET.ts.net:8443`).
+If port 8787 is taken by another program, set `port` (see [CONFIG.md](CONFIG.md))
+and point Serve at that port.
+
+## Configure
+
+Your numeric Telegram user id is shown by sending `/whoami` to your bot.
+
+```sh
+hermes config set plugins.entries.tapglass.settings.origin https://MACHINE.TAILNET.ts.net
+hermes config set plugins.entries.tapglass.settings.allow 123456789
+hermes gateway restart
+```
+
+Recommended: also name your Tailscale login, so other people on your tailnet are
+refused before they reach sign-in:
+
+```sh
+hermes config set plugins.entries.tapglass.settings.ts_login YOUR-TAILSCALE-LOGIN
+hermes gateway restart
+```
+
+All settings are in [CONFIG.md](CONFIG.md). **Restart the gateway
+after install, enable, disable or a settings change.**
+
+Tapglass writes to the Hermes log, `~/.hermes/logs/agent.log` (not `gateway.log`). It shows
+`tapglass: viewer listening on 127.0.0.1:8787`.
+
+## Check that it works
+
+1. Send `/tapglass status` to your bot. It says the viewer is on.
+2. Send `/new`, then ask for a page: "Make me a page that says hello."
+3. Tap **Open page**. The page opens in Telegram.
+4. Tap the same button again. It is refused (`Denied. Ask for a new button.`). A
+   button works once.
