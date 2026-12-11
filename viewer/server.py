@@ -18,7 +18,9 @@ import re
 import secrets
 import socket
 import stat
+import sys
 import threading
+import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -30,6 +32,8 @@ LIMITS = {
     "body_bytes_session": 9216, "socket_timeout_s": 5,
     "launch_ttl_cap_s": 300, "launch_skew_s": 30,
     "ticket_ttl_s": 60, "max_tickets": 64, "page_max": 262144, "audit_max": 200,
+    "rate_max": 20, "rate_window_s": 10, "max_connections": 32,
+    "deadline_s": 10, "reaper_interval_s": 0.25,
 }
 CSP_APP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
            "connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; "
@@ -176,6 +180,7 @@ class Config:
         self.lock = threading.Lock()
         self.used = {}                               # launch nonce -> expiry
         self.tickets = {}                            # ticket -> (uid, page_id, expiry)
+        self.rate = []                               # times of counted /session requests
 
     def note(self, reason):
         with self.lock:
@@ -197,6 +202,71 @@ class _Server(ThreadingHTTPServer):
         self.server_address = addr
         self.socket.close()                     # the placeholder socket made by socketserver
         self.socket = sock
+        self._slots = threading.BoundedSemaphore(LIMITS["max_connections"])
+        self._admitted = {}                     # request socket -> monotonic accept time
+        self._admitted_lock = threading.Lock()
+        self.start_reaper()
+
+    # ---- connection cap (taken without blocking in the accept path)
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            for op in (lambda: request.shutdown(socket.SHUT_RDWR), request.close):
+                try:
+                    op()
+                except OSError:
+                    pass
+            return
+        with self._admitted_lock:
+            self._admitted[request] = time.monotonic()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self._admitted_lock:
+                self._admitted.pop(request, None)
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._admitted_lock:
+                self._admitted.pop(request, None)
+            self._slots.release()
+
+    # ---- reaper: one thread closes admitted connections past their deadline
+    def start_reaper(self):
+        self._reaper_stop = threading.Event()
+        self._reaper = threading.Thread(target=self._reap, name="tapglass-reaper", daemon=True)
+        self._reaper.start()
+
+    def _reap(self):
+        while not self._reaper_stop.wait(LIMITS["reaper_interval_s"]):
+            now = time.monotonic()
+            with self._admitted_lock:
+                items = list(self._admitted.items())
+            for sock, t0 in items:
+                if now >= t0 + LIMITS["deadline_s"]:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[0]
+        print(exc.__name__ if exc is not None else "Exception", file=sys.stderr)
+
+    def server_close(self):
+        self._reaper_stop.set()
+        self._reaper.join(timeout=LIMITS["reaper_interval_s"] * 4)
+        with self._admitted_lock:
+            socks = list(self._admitted)
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        super().server_close()
 
 
 def build_server(cfg, sock):
@@ -205,7 +275,7 @@ def build_server(cfg, sock):
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+    protocol_version = "HTTP/1.0"            # one request per connection
     server_version = "tapglass"
     sys_version = ""
 
@@ -234,15 +304,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj).encode(), extra=extra)
 
     def _host_ok(self):
-        if self.headers.get("Host") == self.server.cfg.origin.split("://", 1)[1]:
+        cfg = self.server.cfg
+        auth = cfg.origin.split("://", 1)[1]
+        hosts = self.headers.get_all("Host")
+        if hosts == [auth]:
             return True
-        # tailscale serve over a unix socket sends Host: localhost and the real
-        # host in X-Forwarded-Host; accept only that exact pair.
-        if getattr(self.server, "address_family", None) == socket.AF_UNIX:
-            auth = self.server.cfg.origin.split("://", 1)[1]
-            return (self.headers.get_all("Host") == ["localhost"]
-                    and self.headers.get_all("X-Forwarded-Host") == [auth])
-        return False
+        # tailscale serve puts a loopback Host on the wire and the real host in
+        # X-Forwarded-Host; accept only that exact pair.
+        port = self.server.server_address[1]
+        loopback = ("127.0.0.1:%d" % port, "localhost:%d" % port)
+        return hosts in ([h] for h in loopback) and self.headers.get_all("X-Forwarded-Host") == [auth]
 
     def _body(self, limit):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -269,19 +340,44 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     # ---- routing
+    def _healthz(self):
+        cfg = self.server.cfg
+        qs = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "", keep_blank_values=True)
+        cs = qs.get("c", [])
+        if len(cs) != 1 or not _is_hex(cs[0], 32):
+            return self._json(400, {"error": "bad_challenge"})
+        proof = hmac.new(cfg.key, ("tapglass-health-v1:" + cs[0]).encode("ascii"), hashlib.sha256).hexdigest()
+        self._json(200, {"ok": True, "proof": proof})
+
     def _route(self):
+        cfg = self.server.cfg
         if not self._host_ok():
             self.close_connection = True
             self._json(421, {"error": "misdirected"}); return
         path = self.path.split("?", 1)[0]
+        if self.command == "GET" and path == "/healthz":
+            self._healthz(); return
+        if cfg.ts_login is not None and self.headers.get_all("Tailscale-User-Login") != [cfg.ts_login]:
+            cfg.note("identity")
+            self._json(403, {"error": "identity"}); return
+        if self.command == "POST" and path == "/session":
+            now = cfg.clock()
+            with cfg.lock:
+                cfg.rate = [t for t in cfg.rate if now < t + LIMITS["rate_window_s"]]
+                counted = len(cfg.rate) < LIMITS["rate_max"]
+                if counted:
+                    cfg.rate.append(now)
+            if not counted:
+                cfg.note("rate")
+                self.close_connection = True
+                self._json(429, {"error": "rate"}); return
+            self._session(); return
         if self.command == "GET" and path == "/launch":
             csp = ("default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; "
                    "frame-src 'self'; frame-ancestors 'self' https://web.telegram.org https://telegram.org; base-uri 'none'; form-action 'none'")
             self._send(200, _asset("shell.html"), "text/html; charset=utf-8", {"Content-Security-Policy": csp}); return
         if self.command == "GET" and path == "/shell.js":
             self._send(200, _asset("shell.js"), "application/javascript; charset=utf-8"); return
-        if self.command == "POST" and path == "/session":
-            self._session(); return
         if self.command == "GET" and path == "/app/page":
             self._page(); return
         self._json(404, {"error": "not_found"})
