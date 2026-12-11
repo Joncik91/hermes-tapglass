@@ -4,3 +4,8 @@
 def register(ctx):
     from .viewer import adapter
     adapter.register(ctx)
+
+
+async def send_button(chat_id, url, text, ttl=300):
+    """Send the viewer button on the bot's own event loop. None when sent, else the text to answer with."""
+    raise NotImplementedError
