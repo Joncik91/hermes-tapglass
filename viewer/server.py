@@ -25,7 +25,10 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-import initdata
+if __package__:
+    from . import initdata
+else:
+    import initdata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMITS = {

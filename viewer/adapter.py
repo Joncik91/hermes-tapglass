@@ -1,1 +1,200 @@
 """The platform adapter: its connect() binds the viewer's one loopback listener, disconnect() closes it."""
+import asyncio
+import json
+import logging
+import os
+import re
+import socket
+import threading
+import time
+
+from gateway.config import Platform
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home
+
+from ..tapglass import core
+from . import server as _server
+
+log = logging.getLogger("tapglass")
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(_HERE, "telegram_public_keys.json"), "r", encoding="utf-8") as _f:
+    _PROD_PUBLIC_KEY_HEX = json.load(_f)["production"]
+
+_TS_LOGIN = re.compile(r"[A-Za-z0-9._%+@-]{3,254}\Z")
+_DIGITS = re.compile(r"[0-9]+\Z")
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}\Z")
+
+_LAUNCH = False      # this process is the launch profile (taken once, at register())
+_APPLICATION = None  # the Telegram application, stored by the telegram handler
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_true(v):
+    return v is True or v == "true"
+
+
+def _bot_id():
+    """The bot id, read from the application on every request."""
+    app = _APPLICATION
+    if app is None:
+        raise RuntimeError("tapglass: no Telegram application yet")
+    return app.bot.id
+
+
+def register(ctx):
+    """Register the platform: no socket, no thread, no tool, no command."""
+    global _LAUNCH, _APPLICATION
+    _LAUNCH = get_hermes_home().resolve() == get_routing_process_hermes_home().resolve()
+    _APPLICATION = None
+
+    def wire(application, adapter):
+        global _APPLICATION
+        _APPLICATION = application
+
+    ctx.register_telegram_handler(wire)
+
+    def adapter_factory(config):
+        return TapglassAdapter(config, ctx, _LAUNCH)
+
+    def is_connected(config):
+        return _LAUNCH and ctx.get_config("origin") is not None
+
+    ctx.register_platform(name="tapglass", label="Tapglass", adapter_factory=adapter_factory,
+                          check_fn=lambda: True, is_connected=is_connected,
+                          allow_update_command=False)
+
+
+class TapglassAdapter(BasePlatformAdapter):
+    """Reads every setting once, at construction; serves the viewer on 127.0.0.1 only."""
+
+    def __init__(self, config, ctx, launch):
+        super().__init__(config, Platform("tapglass"))
+        self._launch = launch
+        self._home = get_hermes_home()
+        self._server = None
+        self._thread = None
+        self._bad = None
+        self._cfg = None
+
+        origin = ctx.get_config("origin")
+        allow = ctx.get_config("allow")
+        port = ctx.get_config("port")
+        ts_login = ctx.get_config("ts_login")
+        test_mode = _is_true(ctx.get_config("test_mode"))
+        test_key = ctx.get_config("test_public_key_hex")
+
+        if not isinstance(origin, str):
+            self._bad = "origin"
+            return
+        try:
+            origin = _server.check_origin(origin)
+        except ValueError:
+            self._bad = "origin"
+            return
+        if not test_mode and origin.startswith("http://127.0.0.1:"):
+            self._bad = "origin"
+            return
+        if _is_int(allow) and allow > 0:
+            allow_id = allow
+        elif isinstance(allow, str) and _DIGITS.fullmatch(allow) and int(allow) > 0:
+            allow_id = int(allow)
+        else:
+            self._bad = "allow"
+            return
+        if port is None:
+            port_num = 8787
+        elif _is_int(port):
+            port_num = port
+        elif isinstance(port, str) and _DIGITS.fullmatch(port):
+            port_num = int(port)
+        else:
+            port_num = None
+        if port_num is None or not 1024 <= port_num <= 65535:
+            self._bad = "port"
+            return
+        if ts_login is not None and not (isinstance(ts_login, str) and _TS_LOGIN.fullmatch(ts_login)):
+            self._bad = "ts_login"
+            return
+        if test_mode:
+            if not (isinstance(test_key, str) and _HEX64.fullmatch(test_key)):
+                self._bad = "test_public_key_hex"
+                return
+            public_key_hex = test_key
+        else:
+            if test_key is not None:
+                self._bad = "test_public_key_hex"
+                return
+            public_key_hex = _PROD_PUBLIC_KEY_HEX
+
+        self._cfg = _server.Config(
+            key=core.process_key(),
+            read_page=_server.page_reader(str(self._home)),
+            allow=allow_id,
+            bot_id_reader=_bot_id,
+            public_key_hex=public_key_hex,
+            origin=origin,
+            ts_login=ts_login,
+            clock=time.time,
+        )
+        self._port = port_num
+
+    async def connect(self, *, is_reconnect=False):
+        if not self._launch:
+            return False
+        if self._cfg is None:
+            log.warning("tapglass: config %s", self._bad)
+            return False
+        if os.path.isfile(os.path.join(str(self._home), "tapglass", "off")):
+            log.info("tapglass: viewer off")
+            return True
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "nt":
+                exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+                if exclusive is not None:
+                    sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", self._port))
+            sock.listen(128)
+        except OSError:
+            sock.close()
+            log.warning("tapglass: viewer port %d is in use", self._port)
+            return False
+        srv = _server.build_server(self._cfg, sock)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1},
+                                  name="tapglass-viewer", daemon=True)
+        self._server, self._thread = srv, thread
+        thread.start()
+        self._mark_connected()
+        return True
+
+    async def disconnect(self):
+        srv, thread = self._server, self._thread
+        if srv is None:
+            return
+        self._server, self._thread = None, None
+        await asyncio.to_thread(_stop_server, srv, thread)
+        self._mark_disconnected()
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        return SendResult(success=False, error="tapglass sends no messages")
+
+    async def get_chat_info(self, chat_id):
+        return {"name": str(chat_id), "type": "dm"}
+
+
+def _stop_server(srv, thread):
+    try:
+        srv.shutdown()
+    except Exception:
+        pass
+    try:
+        srv.server_close()
+    except Exception:
+        pass
+    thread.join(timeout=5)

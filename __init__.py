@@ -2,4 +2,5 @@
 
 
 def register(ctx):
-    raise NotImplementedError
+    from .viewer import adapter
+    adapter.register(ctx)
