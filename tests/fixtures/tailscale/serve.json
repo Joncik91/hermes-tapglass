@@ -1,0 +1,26 @@
+{
+  "TCP": {
+    "10000": {
+      "HTTPS": true
+    },
+    "8443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "machine.example.ts.net:10000": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:49374"
+        }
+      }
+    },
+    "machine.example.ts.net:8443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://127.0.0.1:8795"
+        }
+      }
+    }
+  }
+}

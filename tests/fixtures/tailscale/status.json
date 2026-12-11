@@ -1,0 +1,19 @@
+{
+  "BackendState": "Running",
+  "CertDomains": [
+    "machine.example.ts.net"
+  ],
+  "MagicDNSSuffix": "example.ts.net",
+  "Self": {
+    "DNSName": "machine.example.ts.net.",
+    "HostName": "machine",
+    "UserID": 1
+  },
+  "User": {
+    "1": {
+      "DisplayName": "Owner",
+      "ID": 1,
+      "LoginName": "owner@github"
+    }
+  }
+}
