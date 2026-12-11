@@ -5,7 +5,7 @@
 As an ordinary user, on Python 3.11 or newer:
 
 ```sh
-python -m pip install pytest cryptography "python-telegram-bot==22.8"
+python -m pip install -r requirements-test.txt
 python -m pytest -q tests --ignore=tests/browser
 ```
 
