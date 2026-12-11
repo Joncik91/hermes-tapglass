@@ -1,10 +1,38 @@
 """Tapglass Hermes plugin: an always-on viewer for pages the agent hands over, opened from a Telegram button."""
 import asyncio
+import hashlib
+import hmac
+import http.client
+import json
+import logging
+import os
+import secrets
+import time
 
+log = logging.getLogger("tapglass")
+
+_PROFILE = "Tapglass runs only in this gateway's main profile."
+_OK = ("Page ready. Its button is in this chat: it opens this page once, within 5 minutes. "
+       "For a new button later, send /tapglass.")
+_OFF = ("Page stored, but the viewer is not answering (%s), so no button was sent. "
+        "Send /tapglass on, or see the README.")
 _NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
+_NONE = "No page is stored for you. Ask the agent for one."
+_UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
+_USAGE = "Usage: /tapglass [on|off|status]."
 
 _bound = None  # (bot, loop) once the Telegram handler has run on the gateway loop
 _tasks = set()  # strong references to running expire tasks, until they end
+_LAUNCH = False  # this process is the launch profile, captured once at register()
+_HOME = None     # the Hermes home path, captured once at register()
+_ALLOW = None    # the single allowed Telegram user id, captured once at register()
+
+
+class _Allow:
+    """The caller check wants an object with an `allow` container of ids."""
+
+    def __init__(self, ids):
+        self.allow = (ids,) if ids is not None else ()
 
 
 def bind(application):
@@ -17,21 +45,192 @@ def bind(application):
     _bound = (application.bot, loop)
 
 
+def _reply(ok, result):
+    return json.dumps({"ok": ok, "result": result})
+
+
+def _probe(adapter):
+    """Ask our viewer for a fresh proof that it is the one we configured. None if it answers rightly, else a reason."""
+    from .tapglass import core
+
+    nonce = secrets.token_hex(16)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", adapter.port, timeout=3.0)
+        try:
+            conn.request("GET", "/healthz?c=" + nonce, headers={"Host": adapter.authority})
+            response = conn.getresponse()
+            if response.status != 200:
+                return "status %d" % response.status
+            body = response.read(4096)
+        finally:
+            conn.close()
+    except TimeoutError:
+        return "timeout"
+    except OSError:
+        return "no answer"
+    except Exception:
+        return "bad reply"
+    try:
+        proof = json.loads(body.decode("utf-8"))["proof"]
+    except Exception:
+        return "bad reply"
+    expected = hmac.new(core.process_key(), ("tapglass-health-v1:" + nonce).encode("ascii"),
+                        hashlib.sha256).hexdigest()
+    if not isinstance(proof, str) or not hmac.compare_digest(proof.encode("utf-8"), expected.encode("ascii")):
+        return "another server"
+    return None
+
+
+async def _probe_checked(adapter):
+    """Run the probe off the event loop, bounded to 3 s; a stall becomes `timeout`."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_probe, adapter), 3.0)
+    except asyncio.TimeoutError:
+        return "timeout"
+
+
+async def _viewer_reason():
+    """Why the viewer is not usable now, or None. Reads nothing fresh from Hermes; the probe runs in a thread."""
+    from .viewer import adapter
+
+    instance = adapter.latest()
+    if instance is None or instance.port is None:
+        return "not configured"
+    if os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
+        return "viewer off"
+    return await _probe_checked(instance)
+
+
+async def _deliver(uid, page_id):
+    """Check the viewer, then send the button. Returns the tool's JSON-ready dict."""
+    from .tapglass import core
+    from .viewer import adapter
+
+    reason = await _viewer_reason()
+    if reason is not None:
+        return {"ok": False, "result": _OFF % reason}
+    instance = adapter.latest()
+    token = core.mint(core.process_key(), uid, page_id, time.time(), core.TTL_S)
+    url = instance.origin + "/launch?lt=" + token
+    try:
+        answer = await send_button(uid, url, "Open page")
+    except Exception as e:
+        log.warning("tapglass: button send failed (%s)", type(e).__name__)
+        return {"ok": False, "result": _UNKNOWN % type(e).__name__}
+    if answer is None:
+        return {"ok": True, "result": _OK}
+    return {"ok": False, "result": answer}
+
+
 async def _tool(args, **_):
     """The `tapglass_page` tool: store the page, check the viewer, send its button."""
-    raise NotImplementedError
+    from gateway import session_context
+
+    from .tapglass import core
+
+    if not _LAUNCH:
+        return _reply(False, _PROFILE)
+    if not isinstance(args, dict) or set(args) != {"html"} or not isinstance(args["html"], str):
+        return _reply(False, "Give exactly one argument: html, the complete self-contained HTML page.")
+    uid, refusal = core.check_caller(_Allow(_ALLOW),
+                                     session_context.get_session_env("HERMES_SESSION_PLATFORM"),
+                                     session_context.get_session_env("HERMES_SESSION_CHAT_TYPE"),
+                                     session_context.get_session_env("HERMES_SESSION_CHAT_ID"),
+                                     session_context.get_session_env("HERMES_SESSION_USER_ID"))
+    if refusal is not None:
+        return _reply(False, refusal)
+    try:
+        page_id = core.store_page(_HOME, args["html"], uid)
+    except core.PageError as e:
+        return _reply(False, "Page not stored: %s." % e)
+    return _reply(**await _deliver(uid, page_id))
+
+
+def _write_off_marker():
+    from .tapglass import core
+
+    tap = os.path.join(_HOME, "tapglass")
+    core._private_dir(tap)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.path.join(tap, "off"), flags, 0o600)
+    except FileExistsError:
+        return
+    os.close(fd)
+
+
+def _remove_off_marker():
+    from .tapglass import core
+
+    core._unlink_quietly(os.path.join(_HOME, "tapglass", "off"))
 
 
 async def _command(raw_args, *, source=None, **_):
     """/tapglass, /tapglass on|off|status."""
-    raise NotImplementedError
+    from .tapglass import core
+    from .viewer import adapter
+
+    if not _LAUNCH:
+        return _PROFILE
+    if source is None:
+        return "Not allowed."
+    uid, refusal = core.check_caller(_Allow(_ALLOW), source.platform.value, source.chat_type,
+                                     source.chat_id, source.user_id)
+    if refusal is not None:
+        return refusal
+    arg = (raw_args or "").strip()
+    if arg == "":
+        page_id = core.latest_page(_HOME, uid)
+        if page_id is None:
+            return _NONE
+        return (await _deliver(uid, page_id))["result"]
+    if arg == "off":
+        _write_off_marker()
+        instance = adapter.latest()
+        if instance is not None:
+            await instance.disconnect()
+        return "Viewer off. Buttons stop working until /tapglass on."
+    if arg == "on":
+        _remove_off_marker()
+        instance = adapter.latest()
+        if instance is None:
+            return "Viewer could not start: not configured."
+        if instance.listening:
+            return "Viewer on."
+        started = await instance.connect()
+        if started and instance.listening:
+            return "Viewer on."
+        return "Viewer could not start: %s." % (instance.fail_reason or "viewer off")
+    if arg == "status":
+        instance = adapter.latest()
+        n = core.count_pages(_HOME)
+        if instance is not None and instance.listening:
+            return "Viewer on, %d pages stored." % n
+        return "Viewer off, %d pages stored." % n
+    return _USAGE
 
 
 def register(ctx):
+    """Register everything on the main thread; the tool and command read only what is captured here."""
     from .viewer import adapter
+
+    global _LAUNCH, _HOME, _ALLOW
     adapter.register(ctx)
-    ctx.register_tool(name="tapglass_page", toolset="tapglass", schema={}, handler=_tool, is_async=True)
-    ctx.register_command("tapglass", handler=_command)
+    _LAUNCH = adapter.launch_flag()
+    _HOME = adapter.hermes_home()
+    _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
+    ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"])
+    ctx.register_tool(
+        name="tapglass_page", toolset="tapglass", handler=_tool, is_async=True,
+        schema={"name": "tapglass_page",
+                "description": "Hand the user ONE self-contained static HTML page (inline CSS and JS, no network, "
+                               "at most 256 KiB). The page is stored and a button that opens it is sent to this "
+                               "private chat.",
+                "parameters": {"type": "object",
+                               "properties": {"html": {"type": "string",
+                                                       "description": "The complete self-contained HTML page."}},
+                               "required": ["html"], "additionalProperties": False}})
+    ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status]")
 
 
 async def _send_and_schedule(bot, chat_id, url, text, ttl):

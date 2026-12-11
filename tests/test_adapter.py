@@ -58,6 +58,9 @@ class Ctx:
     def register_command(self, *a, **k):
         pass
 
+    def register_redaction_patterns(self, patterns):
+        pass
+
 
 def free_port():
     with socket.socket() as s:

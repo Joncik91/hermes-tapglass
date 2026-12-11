@@ -162,6 +162,49 @@ def store_page(home, html, uid):
     return page_id
 
 
+def latest_page(home, uid):
+    """The page id of this user's newest stored page (by mtime), or None."""
+    pages = os.path.join(home, "tapglass", "pages")
+    pattern = re.compile(r"p\.%d\.[0-9a-f]{32}\.html\Z" % uid)
+    best = None
+    try:
+        names = os.listdir(pages)
+    except OSError:
+        return None
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        try:
+            st = os.lstat(os.path.join(pages, name))
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if best is None or (st.st_mtime, name) > best[0]:
+            best = ((st.st_mtime, name), name)
+    return best[1].split(".")[2] if best else None
+
+
+def count_pages(home):
+    """How many page files are stored, for any user."""
+    pages = os.path.join(home, "tapglass", "pages")
+    try:
+        names = os.listdir(pages)
+    except OSError:
+        return 0
+    n = 0
+    for name in names:
+        if not _PAGE_RE.fullmatch(name):
+            continue
+        try:
+            st = os.lstat(os.path.join(pages, name))
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            n += 1
+    return n
+
+
 def _int(v):
     try:
         n = int(str(v))

@@ -7,6 +7,7 @@ import re
 import socket
 import threading
 import time
+import urllib.parse
 
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -27,6 +28,31 @@ _HEX64 = re.compile(r"[0-9a-fA-F]{64}\Z")
 
 _LAUNCH = False      # this process is the launch profile (taken once, at register())
 _APPLICATION = None  # the Telegram application, stored by the telegram handler
+_LATEST = None       # the latest adapter instance built by the factory
+
+
+def parse_allow(value):
+    """The single allowed Telegram user id as a positive int, or None. Shared with the plugin's register()."""
+    if _is_int(value) and value > 0:
+        return value
+    if isinstance(value, str) and _DIGITS.fullmatch(value) and int(value) > 0:
+        return int(value)
+    return None
+
+
+def launch_flag():
+    """Whether this process is the launch profile, as taken at register()."""
+    return _LAUNCH
+
+
+def hermes_home():
+    """The Hermes home directory path."""
+    return str(get_hermes_home())
+
+
+def latest():
+    """The latest adapter instance built by the factory, or None."""
+    return _LATEST
 
 
 def _is_int(v):
@@ -60,7 +86,9 @@ def register(ctx):
     ctx.register_telegram_handler(wire)
 
     def adapter_factory(config):
-        return TapglassAdapter(config, ctx, _LAUNCH)
+        global _LATEST
+        _LATEST = TapglassAdapter(config, ctx, _LAUNCH)
+        return _LATEST
 
     def is_connected(config):
         return _LAUNCH and ctx.get_config("origin") is not None
@@ -77,6 +105,10 @@ class TapglassAdapter(BasePlatformAdapter):
         super().__init__(config, Platform("tapglass"))
         self._launch = launch
         self._home = get_hermes_home()
+        self.home = str(self._home)
+        self.origin = None
+        self.port = None
+        self.fail_reason = None
         self._server = None
         self._thread = None
         self._bad = None
@@ -100,11 +132,8 @@ class TapglassAdapter(BasePlatformAdapter):
         if not test_mode and origin.startswith("http://127.0.0.1:"):
             self._bad = "origin"
             return
-        if _is_int(allow) and allow > 0:
-            allow_id = allow
-        elif isinstance(allow, str) and _DIGITS.fullmatch(allow) and int(allow) > 0:
-            allow_id = int(allow)
-        else:
+        allow_id = parse_allow(allow)
+        if allow_id is None:
             self._bad = "allow"
             return
         if port is None:
@@ -143,11 +172,20 @@ class TapglassAdapter(BasePlatformAdapter):
             clock=time.time,
         )
         self._port = port_num
+        self.origin = origin
+        self.port = port_num
+        self.authority = urllib.parse.urlsplit(origin).netloc
+
+    @property
+    def listening(self):
+        """Whether the viewer's listener is up right now."""
+        return self._server is not None and self._thread is not None and self._thread.is_alive()
 
     async def connect(self, *, is_reconnect=False):
         if not self._launch:
             return False
         if self._cfg is None:
+            self.fail_reason = "config " + str(self._bad)
             log.warning("tapglass: config %s", self._bad)
             return False
         if os.path.isfile(os.path.join(str(self._home), "tapglass", "off")):
@@ -165,6 +203,7 @@ class TapglassAdapter(BasePlatformAdapter):
             sock.listen(128)
         except OSError:
             sock.close()
+            self.fail_reason = "port in use"
             log.warning("tapglass: viewer port %d is in use", self._port)
             return False
         srv = _server.build_server(self._cfg, sock)
@@ -172,6 +211,7 @@ class TapglassAdapter(BasePlatformAdapter):
                                   name="tapglass-viewer", daemon=True)
         self._server, self._thread = srv, thread
         thread.start()
+        self.fail_reason = None
         self._mark_connected()
         return True
 
