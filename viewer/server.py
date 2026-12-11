@@ -360,6 +360,8 @@ class Handler(BaseHTTPRequestHandler):
         if cfg.ts_login is not None and self.headers.get_all("Tailscale-User-Login") != [cfg.ts_login]:
             cfg.note("identity")
             self._json(403, {"error": "identity"}); return
+        if self.command not in ("GET", "POST", "HEAD"):
+            self._json(405, {"error": "method"}); return
         if self.command == "POST" and path == "/session":
             now = cfg.clock()
             with cfg.lock:
@@ -382,11 +384,8 @@ class Handler(BaseHTTPRequestHandler):
             self._page(); return
         self._json(404, {"error": "not_found"})
 
-    do_GET = do_POST = do_HEAD = _route
-
-    def do_PUT(self): self._json(405, {"error": "method"})
-    do_DELETE = do_PATCH = do_OPTIONS = do_PUT
-    do_TRACE = do_PUT
+    do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = _route
+    do_PATCH = do_OPTIONS = do_TRACE = _route
 
     # ---- endpoints
     def _page(self):

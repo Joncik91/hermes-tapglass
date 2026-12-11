@@ -218,6 +218,17 @@ class H(Gate):
         self.assertEqual(status, 200)
         self.assertLessEqual(time.monotonic() - last, 11)
 
+    def test_M1_other_methods_pass_the_same_gates(self):
+        self.start(ts_login="owner-login")
+        host = ("Host", "127.0.0.1:%d" % self.port)
+        login = ("Tailscale-User-Login", "owner-login")
+        for method in ("PUT", "DELETE", "PATCH", "OPTIONS", "TRACE"):
+            with self.subTest(method):
+                got = [self.raw(method, "/session", headers) for headers in
+                       ([("Host", "evil.test"), login], [host], [host, login])]
+                self.assertEqual([status for status, _ in got], [421, 403, 405])
+                self.assertEqual(json.loads(got[2][1]), {"error": "method"})
+
     def srv_big(self):
         self.start(sndbuf=4096)
 
