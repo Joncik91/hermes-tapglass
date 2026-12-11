@@ -137,13 +137,15 @@ class B(Base):
         self.assertIs(self.run_(adapter.connect()), True)
         self.assertTrue(adapter.connected)
         self.assertTrue(self.healthy())
-        self.assertIsNone(bind_error("127.0.0.2", self.port))          # a wildcard bind would take this too
+        if sys.platform != "darwin":    # macOS has no 127.0.0.2 loopback address unless an alias is added
+            self.assertIsNone(bind_error("127.0.0.2", self.port))      # a wildcard bind would take this too
         self.assertIsNone(bind_error("::1", self.port, socket.AF_INET6))
 
     def test_B2_the_port_cannot_be_shared(self):
         _, adapter = self.adapter()
         self.assertIs(self.run_(adapter.connect()), True)
-        for host in ("127.0.0.1", "0.0.0.0"):
+        # Windows lets a wildcard bind sit beside a specific one; connections to 127.0.0.1 still reach ours.
+        for host in ("127.0.0.1",) if sys.platform == "win32" else ("127.0.0.1", "0.0.0.0"):
             with self.subTest(host):
                 self.assertEqual(bind_error(host, self.port), errno.EADDRINUSE)
         self.run_(adapter.disconnect())
