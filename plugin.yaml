@@ -1,17 +1,13 @@
 name: tapglass
-version: 0.3.0
+version: 0.1.0
 license: MIT
-description: Send a private Telegram Mini App launch button (web_app) for a Tapglass window, and hand over one static HTML page for it. Slash command /tapglass and tool tapglass_launch; destination is always the calling chat.
+description: Show a page your agent made in a private Telegram Mini App, served from your own machine over your tailnet. Adds the tool tapglass_page and the command /tapglass.
+kind: platform
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
 tags: [gateway, telegram]
+python_dependencies:
+  - cryptography
 provides_tools:
-  - tapglass_launch
-requires_env:
-  - name: TAPGLASS_ORIGIN
-    description: "https://host[:port] of the Tapglass Mini App server (single origin)"
-  - name: TAPGLASS_ALLOW
-    description: "Comma separated Telegram user ids allowed to get a launch button"
-  - name: TAPGLASS_SECRET_FILE
-    description: "Path of a 0600 file (>= 32 bytes) shared with the Mini App server's TAPGLASS_LAUNCH_SECRET_FILE"
+  - tapglass_page
