@@ -303,3 +303,11 @@ class Handler(BaseHTTPRequestHandler):
             s["best"] = max(s["best"], v)
             best = s["best"]
         self._json(200, {"best": best})
+
+
+def verify(key, token, now):
+    raise NotImplementedError
+
+
+def page_reader(home):
+    raise NotImplementedError
