@@ -17,9 +17,21 @@ def bind(application):
     _bound = (application.bot, loop)
 
 
+async def _tool(args, **_):
+    """The `tapglass_page` tool: store the page, check the viewer, send its button."""
+    raise NotImplementedError
+
+
+async def _command(raw_args, *, source=None, **_):
+    """/tapglass, /tapglass on|off|status."""
+    raise NotImplementedError
+
+
 def register(ctx):
     from .viewer import adapter
     adapter.register(ctx)
+    ctx.register_tool(name="tapglass_page", toolset="tapglass", schema={}, handler=_tool, is_async=True)
+    ctx.register_command("tapglass", handler=_command)
 
 
 async def _send_and_schedule(bot, chat_id, url, text, ttl):
