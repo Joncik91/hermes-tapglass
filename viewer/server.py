@@ -1,17 +1,14 @@
-"""Tapglass Mini App proof server (M1): ONE LOOPBACK-ONLY listener = one origin.
+"""Tapglass page viewer server: ONE LOOPBACK-ONLY listener = one origin.
 
-  /launch (shell page), /shell.js, /shell_validate.js, POST /session, POST /api/score
-  /app/game : the generated app, or (when cfg.page is set) the page handed over for this window, served only
-              against a one-use ticket from /session that lives 60 s. Its response carries `Content-Security-Policy: sandbox allow-scripts; ...`
-              (no allow-same-origin), so the browser gives it an opaque origin even if opened directly; it is also
-              framed with an iframe sandbox="allow-scripts". CSP forbids all network from it. The session token
-              lives only in the shell's JS memory.
+  GET /launch (shell page), GET /shell.js, POST /session, GET /app/page?t=TICKET
+  /session: the shell POSTs a signed launch token (v2 HMAC) plus Telegram initData; it gets a one-use,
+  60 s page ticket. /app/page serves the stored page once for that ticket, with a sandbox CSP
+  (no allow-same-origin) that forbids all network access.
 
-Nothing here opens a public port: build_servers refuses any non-loopback host. Exposure (e.g. a tailnet-only
-HTTPS front) is a separate step needing owner approval. Fixed asset table: no filesystem path comes from a request.
-Identity = validated Telegram initData (miniapp/initdata.py) + a signed, short-lived launch token minted by the bot
-side + an explicit allowlist of Telegram user ids. This proves an identity for THIS app only: it is not a way to
-log into an existing app (a CRM etc.); that needs its own verified authentication integration.
+Nothing here opens a port: build_server takes an ALREADY listening socket. Identity = validated
+Telegram initData (initdata.py) + a signed, short-lived launch token + one explicit allowlisted
+Telegram user id. The page is re-read from the store on every request, never cached, and the store
+is checked on every read (private dirs, plain regular file, sane size).
 """
 import hashlib
 import hmac
@@ -20,7 +17,8 @@ import os
 import re
 import secrets
 import socket
-import time
+import stat
+import threading
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -29,17 +27,15 @@ import initdata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMITS = {
-    "body_bytes_session": 9216, "body_bytes_score": 256, "socket_timeout_s": 5,
-    "session_ttl_s": 1800, "session_idle_s": 600, "max_sessions": 20, "launch_ttl_cap_s": 300, "audit_max": 200,
-    "score_rate_per_s": 5, "max_scores_per_session": 100, "score_max": 1_000_000,
+    "body_bytes_session": 9216, "socket_timeout_s": 5,
+    "launch_ttl_cap_s": 300, "launch_skew_s": 30,
+    "ticket_ttl_s": 60, "max_tickets": 64, "page_max": 262144, "audit_max": 200,
 }
-PAGE_TICKET_TTL_S = 60                         # a page ticket opens the handed-over page once, within this time
-LOOPBACK = ("127.0.0.1", "localhost")
-APP_ID = "game"
 CSP_APP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
            "connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; "
            "frame-ancestors 'self' https://web.telegram.org https://telegram.org")
 _ORIGIN = re.compile(r"(https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?|http://127\.0\.0\.1:[0-9]{1,5})")
+_HEXDIGITS = set("0123456789abcdef")
 
 
 def check_origin(o):
@@ -49,80 +45,166 @@ def check_origin(o):
     return o
 
 
-def _asset(name):
-    with open(os.path.join(HERE, name), "rb") as f:
-        return f.read()
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
-def mint_launch_token(secret, user_id, app_id, now, ttl):
-    if not isinstance(ttl, int) or not 1 <= ttl <= LIMITS["launch_ttl_cap_s"]:
-        raise ValueError("launch ttl out of range")
-    p = urlsafe_b64encode(json.dumps({"u": user_id, "a": app_id, "e": int(now) + ttl, "n": secrets.token_hex(8)}, separators=(",", ":")).encode()).decode().rstrip("=")
-    return "v1.%s.%s" % (p, hmac.new(secret, ("v1." + p).encode(), hashlib.sha256).hexdigest())
+def _is_hex(v, n):
+    return isinstance(v, str) and len(v) == n and set(v) <= _HEXDIGITS
 
 
-def verify_launch_token(secret, token, now):
+class ReadError(Exception):
+    """A page could not be read. The reason is short ("store", "page_file") or None when simply absent."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def verify(key, token, now):
+    """Return the launch token's payload dict, or None. Never raises."""
     try:
-        ver, p, sig = token.split(".")
-        if ver != "v1" or not hmac.compare_digest(hmac.new(secret, ("v1." + p).encode(), hashlib.sha256).hexdigest().encode(), sig.encode()):
+        if not isinstance(key, bytes) or len(key) != 32 or not isinstance(token, str):
             return None
-        d = json.loads(urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-        if not isinstance(d, dict) or not isinstance(d.get("u"), int) or isinstance(d["u"], bool) or d.get("a") != APP_ID \
-                or not isinstance(d.get("e"), int) or d["e"] < now or not isinstance(d.get("n"), str) or not 8 <= len(d["n"]) <= 32:
+        try:
+            ver, p, sig = token.split(".")
+        except ValueError:
+            return None
+        if ver != "v2" or not p or not sig:
+            return None
+        try:
+            mac = hmac.new(key, ("v2." + p).encode("ascii"), hashlib.sha256).hexdigest()
+        except (UnicodeEncodeError, UnicodeDecodeError, ValueError):
+            return None
+        if not hmac.compare_digest(mac.encode("ascii"), sig.encode("utf-8", "strict")):
+            return None
+        try:
+            d = json.loads(urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+        except Exception:
+            return None
+        if not isinstance(d, dict) or set(d) != {"u", "p", "i", "e", "n"}:
+            return None
+        u, i, e = d["u"], d["i"], d["e"]
+        if not (_is_int(u) and u > 0 and _is_hex(d["p"], 32) and _is_int(i) and _is_int(e)
+                and 1 <= e - i <= LIMITS["launch_ttl_cap_s"] and _is_hex(d["n"], 16)):
+            return None
+        if e < now or i > now + LIMITS["launch_skew_s"]:
             return None
         return d
     except Exception:
         return None
 
 
+def page_reader(home):
+    """Return read_page(uid, page_id) -> bytes. On failure it raises ReadError("store"|"page_file"|None)."""
+    tap = os.path.join(home, "tapglass")
+    pages = os.path.join(tap, "pages")
+
+    def _check_dir(path):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            raise ReadError(None) from None
+        if os.name == "posix":
+            ok = stat.S_ISDIR(st.st_mode) and os.getuid() == st.st_uid and stat.S_IMODE(st.st_mode) & 0o077 == 0
+        else:
+            ok = stat.S_ISDIR(st.st_mode) and not os.path.islink(path)
+        if not ok:
+            raise ReadError("store")
+
+    def read_page(uid, page_id):
+        path = os.path.join(pages, "p.%d.%s.html" % (uid, page_id))
+        for d in (tap, pages):
+            _check_dir(d)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) \
+            | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+        if os.name != "posix" and os.path.islink(path):
+            raise ReadError("page_file")
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            raise ReadError(None) from None
+        except OSError:
+            raise ReadError("page_file") from None
+        try:
+            st = os.fstat(fd)
+            if os.name == "posix":
+                ok = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+            else:
+                ok = stat.S_ISREG(st.st_mode)
+            if not ok or not 1 <= st.st_size <= LIMITS["page_max"]:
+                raise ReadError("page_file")
+            chunks = []
+            while True:
+                b = os.read(fd, 65536)
+                if not b:
+                    break
+                chunks.append(b)
+                if sum(len(c) for c in chunks) > LIMITS["page_max"]:
+                    raise ReadError("page_file")
+            return b"".join(chunks)
+        except ReadError:
+            raise
+        except OSError:
+            raise ReadError("page_file") from None
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    return read_page
+
+
 class Config:
-    def __init__(self, bot_id, mode, public_key_hex, bot_token, allowlist, launch_secret, now, origin):
-        if mode not in ("ed25519", "hmac"):
-            raise ValueError("mode")
-        if mode == "hmac" and not bot_token:
-            raise ValueError("hmac mode needs the bot token")
-        if mode == "ed25519" and not public_key_hex:
+    def __init__(self, key, read_page, allow, bot_id_reader, public_key_hex, origin, ts_login, clock):
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError("key must be 32 bytes")
+        if not callable(read_page):
+            raise ValueError("read_page")
+        if not _is_int(allow) or allow <= 0:
+            raise ValueError("allow must be one positive Telegram user id")
+        if not callable(bot_id_reader) or not callable(clock):
+            raise ValueError("bot_id_reader and clock must be callables")
+        if not isinstance(public_key_hex, str) or not public_key_hex:
             raise ValueError("ed25519 mode needs the public key")
-        if not isinstance(launch_secret, bytes) or len(launch_secret) < 32:
-            raise ValueError("launch secret must be >= 32 bytes")
-        if not isinstance(allowlist, (set, frozenset)) or not allowlist or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in allowlist):
-            raise ValueError("allowlist must be a non-empty set of positive integer user ids")
-        self.bot_id, self.mode, self.public_key_hex, self._bot_token = bot_id, mode, public_key_hex, bot_token
-        self.allowlist, self._launch_secret, self.now = frozenset(allowlist), launch_secret, now
+        self.key, self.read_page, self.allow = key, read_page, allow
+        self.bot_id_reader, self.public_key_hex, self.ts_login = bot_id_reader, public_key_hex, ts_login
         self.origin = check_origin(origin)
-        self.audit, self.sessions, self.lock = [], {}, __import__("threading").Lock()
-        self.denied_total, self.consumed = 0, {}      # consumed: launch nonce -> expiry (bounded by the launch ttl cap)
-        self.page, self.page_tickets = None, {}       # page: bytes handed over for this window; tickets: ticket -> expiry
+        self.clock = clock
+        self.audit = []                              # short reason strings, bounded
+        self.lock = threading.Lock()
+        self.used = {}                               # launch nonce -> expiry
+        self.tickets = {}                            # ticket -> (uid, page_id, expiry)
 
     def note(self, reason):
         with self.lock:
-            self.denied_total += 1
             self.audit.append(reason)
             del self.audit[:-LIMITS["audit_max"]]
 
-    def __repr__(self):                         # never print secrets
-        return "Config(mode=%s, bot_id=%s, allowlist=%d ids)" % (self.mode, self.bot_id, len(self.allowlist))
-
-    def validate_init(self, init_data):
-        now = self.now()
-        if self.mode == "ed25519":
-            return initdata.check_ed25519(init_data, self.bot_id, self.public_key_hex, now)
-        return initdata.check_hmac(init_data, self._bot_token, now)
-
-    def verify_launch(self, token):
-        return verify_launch_token(self._launch_secret, token, self.now()) if isinstance(token, str) else None
+    def __repr__(self):                              # never print secrets
+        return "Config(origin=%s, allow=%d)" % (self.origin, self.allow)
 
 
-def build_server(cfg, port=0, host="127.0.0.1"):
-    if host not in LOOPBACK:
-        raise ValueError("refusing to bind a non-loopback address: %r" % (host,))
-    srv = ThreadingHTTPServer((host, port), type("H", (Handler,), {"cfg": cfg}))
-    srv.daemon_threads = True
-    return srv
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, cfg, sock):
+        self.cfg = cfg
+        addr = sock.getsockname()
+        super().__init__(addr, Handler, bind_and_activate=False)
+        self.server_address = addr
+        self.socket.close()                     # the placeholder socket made by socketserver
+        self.socket = sock
+
+
+def build_server(cfg, sock):
+    """Serve cfg on an ALREADY listening socket. Never binds or listens itself."""
+    return _Server(cfg, sock)
 
 
 class Handler(BaseHTTPRequestHandler):
-    cfg = None
     protocol_version = "HTTP/1.1"
     server_version = "tapglass"
     sys_version = ""
@@ -152,12 +234,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj).encode(), extra=extra)
 
     def _host_ok(self):
-        if self.headers.get("Host") == self.cfg.origin.split("://", 1)[1]:
+        if self.headers.get("Host") == self.server.cfg.origin.split("://", 1)[1]:
             return True
         # tailscale serve over a unix socket sends Host: localhost and the real
         # host in X-Forwarded-Host; accept only that exact pair.
-        if self.server.address_family == socket.AF_UNIX:
-            auth = self.cfg.origin.split("://", 1)[1]
+        if getattr(self.server, "address_family", None) == socket.AF_UNIX:
+            auth = self.server.cfg.origin.split("://", 1)[1]
             return (self.headers.get_all("Host") == ["localhost"]
                     and self.headers.get_all("X-Forwarded-Host") == [auth])
         return False
@@ -191,123 +273,103 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self.close_connection = True
             self._json(421, {"error": "misdirected"}); return
-        path = self.path.split("?", 1)[0]          # routes match the path only; the query (?lt=...) is read by the page's JS
-        if self.command == "GET" and path == "/app/game":
-            self._app(); return
+        path = self.path.split("?", 1)[0]
         if self.command == "GET" and path == "/launch":
             csp = ("default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; "
                    "frame-src 'self'; frame-ancestors 'self' https://web.telegram.org https://telegram.org; base-uri 'none'; form-action 'none'")
             self._send(200, _asset("shell.html"), "text/html; charset=utf-8", {"Content-Security-Policy": csp}); return
-        if self.command == "GET" and path in ("/shell.js", "/shell_validate.js"):
-            self._send(200, _asset(path[1:]), "application/javascript; charset=utf-8"); return
+        if self.command == "GET" and path == "/shell.js":
+            self._send(200, _asset("shell.js"), "application/javascript; charset=utf-8"); return
         if self.command == "POST" and path == "/session":
             self._session(); return
-        if self.command == "POST" and path == "/api/score":
-            self._score(); return
+        if self.command == "GET" and path == "/app/page":
+            self._page(); return
         self._json(404, {"error": "not_found"})
 
     do_GET = do_POST = do_HEAD = _route
 
     def do_PUT(self): self._json(405, {"error": "method"})
     do_DELETE = do_PATCH = do_OPTIONS = do_PUT
-
-    def do_TRACE(self): self._json(405, {"error": "method"})
+    do_TRACE = do_PUT
 
     # ---- endpoints
-    def _purge(self, now):
-        for t in [t for t, s in self.cfg.sessions.items() if now >= s["exp"] or now - s["seen"] > LIMITS["session_idle_s"]]:
-            del self.cfg.sessions[t]
-
-    def _app(self):
-        page = self.cfg.page
-        if page is None:
-            self._send(200, _asset("game.html"), "text/html; charset=utf-8", {"Content-Security-Policy": CSP_APP}); return
+    def _page(self):
+        cfg = self.server.cfg
         ts = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "", keep_blank_values=True).get("t", [])
-        with self.cfg.lock:
-            exp = self.cfg.page_tickets.pop(ts[0], None) if len(ts) == 1 else None
-            ok = exp is not None and self.cfg.now() < exp
+        with cfg.lock:
+            hit = cfg.tickets.pop(ts[0], None) if len(ts) == 1 else None
+            now = cfg.clock()
+            ok = hit is not None and now < hit[2]
         if not ok:
-            self.cfg.note("page_ticket")
+            cfg.note("page_ticket")
             self._json(404, {"error": "not_found"}); return
-        self._send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_APP})
-
-    def _deny(self, reason):
-        self.cfg.note(reason)
-        self._json(401, {"error": "denied"})
+        uid, pid, _ = hit
+        try:
+            body = cfg.read_page(uid, pid)
+        except Exception as e:
+            reason = getattr(e, "reason", None)
+            if reason:
+                cfg.note(reason)
+            self._json(404, {"error": "gone"}); return
+        self._send(200, body, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_APP})
 
     def _session(self):
+        cfg = self.server.cfg
         obj = self._body(LIMITS["body_bytes_session"])
         if obj is None:
             return
         if set(obj) != {"launch", "init_data"} or not isinstance(obj["launch"], str) or not isinstance(obj["init_data"], str):
             self._json(400, {"error": "bad_request"}); return
-        lt = self.cfg.verify_launch(obj["launch"])
+        now = cfg.clock()
+        lt = verify(cfg.key, obj["launch"], now)
         if lt is None:
-            return self._deny("bad_launch")
-        ok, v = self.cfg.validate_init(obj["init_data"])
+            cfg.note("bad_launch")
+            return self._json(401, {"error": "bad_launch"})
+        try:
+            bot_id = cfg.bot_id_reader()
+        except RuntimeError:
+            cfg.note("bot_id")
+            return self._json(503, {"error": "not_ready"})
+        ok, v = initdata.check_ed25519(obj["init_data"], bot_id, cfg.public_key_hex, cfg.clock())
         if not ok:
-            return self._deny("init_" + v)
+            cfg.note("init_" + v)
+            return self._json(401, {"error": "init_" + v})
         if v != lt["u"]:
-            return self._deny("user_mismatch")
-        if not initdata.authorize(v, self.cfg.allowlist):
-            return self._deny("not_allowlisted")
-        with self.cfg.lock:
-            now = self.cfg.now()
-            self._purge(now)
-            if len(self.cfg.sessions) >= LIMITS["max_sessions"]:
-                self.cfg.audit.append("session_cap")
-                del self.cfg.audit[:-LIMITS["audit_max"]]
-                self._json(503, {"error": "busy"}); return
-            for n, e in [(n, e) for n, e in self.cfg.consumed.items() if e < now]:
-                del self.cfg.consumed[n]
-            if lt["n"] in self.cfg.consumed:
-                self.cfg.denied_total += 1
-                self.cfg.audit.append("launch_reused")
-                del self.cfg.audit[:-LIMITS["audit_max"]]
-                self._json(401, {"error": "denied"}); return
-            self.cfg.consumed[lt["n"]] = lt["e"]
-            tok = secrets.token_urlsafe(32)
-            self.cfg.sessions[tok] = {"uid": v, "exp": now + LIMITS["session_ttl_s"], "seen": now, "stamps": [], "n": 0, "best": 0}
-            reply = {"session": tok, "expires_in": LIMITS["session_ttl_s"]}
-            if self.cfg.page is not None:
-                for t in [t for t, e in self.cfg.page_tickets.items() if now >= e]:
-                    del self.cfg.page_tickets[t]
-                reply["page"] = secrets.token_urlsafe(32)
-                self.cfg.page_tickets[reply["page"]] = now + PAGE_TICKET_TTL_S
-        self._json(200, reply)
-
-    def _score(self):
-        auth = self.headers.get("Authorization") or ""
-        tok = auth[7:] if auth.startswith("Bearer ") else ""
-        with self.cfg.lock:
-            now = self.cfg.now()
-            self._purge(now)
-            s = self.cfg.sessions.get(tok)
-            if s is None:
-                self.cfg.denied_total += 1
-                self.cfg.audit.append("no_session")
-                del self.cfg.audit[:-LIMITS["audit_max"]]
-                self._json(401, {"error": "denied"}); return
-            s["seen"] = now
-        obj = self._body(LIMITS["body_bytes_score"])
-        if obj is None:
-            return
-        v = obj.get("value")
-        if set(obj) != {"value"} or not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= LIMITS["score_max"]:
-            self._json(400, {"error": "bad_value"}); return
-        with self.cfg.lock:
-            s["stamps"] = [t for t in s["stamps"] if now - t < 1]
-            if len(s["stamps"]) >= LIMITS["score_rate_per_s"] or s["n"] >= LIMITS["max_scores_per_session"]:
-                self._json(429, {"error": "rate"}); return
-            s["stamps"].append(now); s["n"] += 1
-            s["best"] = max(s["best"], v)
-            best = s["best"]
-        self._json(200, {"best": best})
+            cfg.note("user_mismatch")
+            return self._json(401, {"error": "user_mismatch"})
+        if v != cfg.allow:
+            cfg.note("not_allowlisted")
+            return self._json(401, {"error": "not_allowlisted"})
+        with cfg.lock:
+            now = cfg.clock()
+            for n in [n for n, e in cfg.used.items() if e < now]:
+                del cfg.used[n]
+            for t in [t for t, s in cfg.tickets.items() if now >= s[2]]:
+                del cfg.tickets[t]
+            if lt["e"] < now:
+                outcome = ("bad_launch", 401, {"error": "bad_launch"})
+            elif lt["n"] in cfg.used:
+                outcome = ("launch_reused", 401, {"error": "launch_reused"})
+            elif len(cfg.tickets) >= LIMITS["max_tickets"]:
+                outcome = ("ticket_cap", 503, {"error": "busy"})
+            else:
+                outcome = None
+                cfg.used[lt["n"]] = lt["e"]
+                ticket = secrets.token_urlsafe(32)
+                cfg.tickets[ticket] = (v, lt["p"], now + LIMITS["ticket_ttl_s"])
+        if outcome is not None:
+            cfg.note(outcome[0])
+            return self._json(outcome[1], outcome[2])
+        try:
+            page = cfg.read_page(v, lt["p"])
+        except Exception as e:
+            reason = getattr(e, "reason", None)
+            if reason:
+                cfg.note(reason)
+            return self._json(404, {"error": "gone"})
+        self._json(200, {"page": ticket})
 
 
-def verify(key, token, now):
-    raise NotImplementedError
-
-
-def page_reader(home):
-    raise NotImplementedError
+def _asset(name):
+    with open(os.path.join(HERE, name), "rb") as f:
+        return f.read()
