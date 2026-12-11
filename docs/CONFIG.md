@@ -6,7 +6,7 @@ closed and logs `tapglass: config <key>`.
 
 | Key | Needed | Value |
 |---|---|---|
-| `origin` | yes | the address Tailscale Serve shows: `https://host` or `https://host:port` |
+| `origin` | yes | the address Tailscale Serve shows, in lower case: `https://host` or `https://host:port` |
 | `allow` | yes | one numeric Telegram user id |
 | `port` | no | local port, 1024 to 65535; default `8787` |
 | `ts_login` | no | your Tailscale login name, exactly as Tailscale reports it (usually email-style, not a machine name); every other identity is refused |

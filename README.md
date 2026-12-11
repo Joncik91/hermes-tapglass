@@ -75,7 +75,8 @@ tailscale serve status
 ```
 
 `serve status` shows your address, such as
-`https://MACHINE.TAILNET.ts.net`. You need it in the next step.
+`https://MACHINE.TAILNET.ts.net`. You need it in the next step, copied exactly as
+shown (lower case; an upper-case address is refused).
 
 ## Configure
 
