@@ -1,16 +1,15 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tapglass proof</title>
+<title>Tapglass</title>
 <style>
-body{margin:0;font:15px system-ui,sans-serif;background:#0b0f17;color:#dde;padding:10px}
+html,body{height:100%}
+body{margin:0;font:15px system-ui,sans-serif;background:#0b0f17;color:#dde;padding:10px;box-sizing:border-box}
 #s{margin:4px 0 8px}
-iframe{width:100%;height:420px;border:1px solid #334;border-radius:8px;background:#10151f}
-#r{font:13px ui-monospace,monospace;white-space:pre-wrap}
+iframe{display:block;width:100%;height:88vh;border:1px solid #334;border-radius:8px;background:#10151f}
+iframe[hidden]{display:none}
 </style></head><body>
 <div id="s">Starting</div>
-<iframe id="app" title="generated app" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
-<div id="r"></div>
+<iframe id="app" title="page" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="/shell_validate.js"></script>
 <script src="/shell.js"></script>
 </body></html>
