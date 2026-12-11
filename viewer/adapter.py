@@ -54,6 +54,8 @@ def register(ctx):
     def wire(application, adapter):
         global _APPLICATION
         _APPLICATION = application
+        from .. import bind
+        bind(application)
 
     ctx.register_telegram_handler(wire)
 
