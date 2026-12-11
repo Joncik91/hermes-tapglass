@@ -1,6 +1,7 @@
 """The platform adapter: its connect() binds the viewer's one loopback listener, disconnect() closes it."""
 import asyncio
 import json
+import errno
 import logging
 import os
 import re
@@ -201,10 +202,16 @@ class TapglassAdapter(BasePlatformAdapter):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", self._port))
             sock.listen(128)
-        except OSError:
+        except OSError as e:
             sock.close()
-            self.fail_reason = "port in use"
-            log.warning("tapglass: viewer port %d is in use", self._port)
+            if e.errno == errno.EADDRINUSE:
+                self.fail_reason = "port in use"
+                log.warning("tapglass: viewer port %d is in use", self._port)
+            else:
+                name = errno.errorcode.get(e.errno, "OSError")
+                self.fail_reason = "cannot open port (%s)" % name
+                log.warning("tapglass: viewer port %d cannot be opened (%s)",
+                            self._port, name)
             return False
         srv = _server.build_server(self._cfg, sock)
         thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1},
@@ -213,6 +220,7 @@ class TapglassAdapter(BasePlatformAdapter):
         thread.start()
         self.fail_reason = None
         self._mark_connected()
+        log.info("tapglass: viewer listening on 127.0.0.1:%d", self._port)
         return True
 
     async def disconnect(self):

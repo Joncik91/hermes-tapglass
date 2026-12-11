@@ -15,6 +15,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests", "hermes_stub"))
@@ -247,6 +248,24 @@ class B(Base):
         self.assertIsNone(bind_error("127.0.0.1", self.port))
         _, entry, config = self.build(origin=None)
         self.assertIs(entry["is_connected"](config), False)
+
+    def test_B12_the_listener_says_it_is_up(self):
+        _, adapter = self.adapter()
+        with self.assertLogs("tapglass", logging.INFO) as logs:
+            self.assertIs(self.run_(adapter.connect()), True)
+        self.assertIn("tapglass: viewer listening on 127.0.0.1:%d" % self.port, [r.getMessage() for r in logs.records])
+
+    def test_B13_another_bind_error_is_not_called_a_busy_port(self):
+        _, adapter = self.adapter()
+        failure = OSError(errno.EACCES, "Permission denied")
+        with unittest.mock.patch.object(socket.socket, "bind", side_effect=failure):
+            with self.assertLogs("tapglass", logging.WARNING) as logs:
+                self.assertIs(self.run_(adapter.connect()), False)
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ["tapglass: viewer port %d cannot be opened (EACCES)" % self.port])
+        self.assertIsNone(adapter.fatal)
+        self.assertEqual(our_threads(), [])
+        self.assertIs(self.run_(adapter.connect()), True)
 
     def test_B11_home_and_settings_are_taken_at_construction(self):
         ctx, adapter = self.adapter()
