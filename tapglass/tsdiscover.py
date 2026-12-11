@@ -2,12 +2,23 @@
 `tailscale serve status --json` output. Standard library only, never raises: bad
 input becomes a problem string or a "not mapped" answer."""
 import json
+import os
 import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
 from collections import namedtuple
 
 STEP_NOT_RUNNING = "Tailscale is not running"
 STEP_CERTS_OFF = "HTTPS certificates are off in your tailnet"
 STEP_UNREADABLE = "Tailscale status could not be read"
+STEP_NOT_FOUND = "Tailscale was not found"
+STEP_NO_ANSWER = "Tailscale did not answer"
+STEP_FUNNEL = "Funnel is on for this address"
 
 Status = namedtuple("Status", "dns login problem")
 Served = namedtuple("Served", "mapped https_port funnel used")
@@ -24,7 +35,7 @@ def _is_dict(x):
 def _load(data):
     try:
         obj = json.loads(data)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     return obj if _is_dict(obj) else None
 
@@ -151,3 +162,154 @@ def pick_https_port(used):
         if p not in used:
             return p
     return None
+
+
+def step_serve_missing(port):
+    return "Tailscale Serve does not point at port %d" % port
+
+
+CANDIDATES = {
+    "linux": ("/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"),
+    "darwin": ("/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+               "/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
+    "win32": ("C:\\Program Files\\Tailscale\\tailscale.exe",),
+}
+
+_ARGS = {"status": ("status", "--json", "--peers=false"), "serve": ("serve", "status", "--json")}
+
+Ran = namedtuple("Ran", "data problem")
+Result = namedtuple("Result", "origin login https_port funnel used step")
+
+_CAP = 262144
+_DEADLINE = 2.0
+_POLL = 0.05
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_BINARY = getattr(os, "O_BINARY", 0)
+
+
+def _executable(path):
+    """True for a regular file we are allowed to execute."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return False
+    except OSError:
+        return False
+    return os.name == "nt" or os.access(path, os.X_OK)
+
+
+def find_binary(setting):
+    """An absolute path to a tailscale binary: a given setting is used alone, never a fallback;
+    otherwise the first valid candidate."""
+    if setting is not None:
+        if not os.path.isabs(setting) or not _executable(setting):
+            return None
+        return setting
+    for path in CANDIDATES.get(sys.platform, ()):
+        if _executable(path):
+            return path
+    return None
+
+
+def _drain(fd):
+    """The output read through the descriptor, capped; None when it exceeds CAP."""
+    total = bytearray()
+    os.lseek(fd, 0, 0)
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        total += chunk
+        if len(total) > _CAP:
+            return None
+    return bytes(total)
+
+
+def _reap_group(pid):
+    """Wait, briefly, until a killed process group is fully gone, so no member can still write."""
+    end = time.monotonic() + 0.25
+    while time.monotonic() < end:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            return
+        time.sleep(0.005)
+
+
+def run(binary, which):
+    """Run one tailscale command to a private temp file; Ran(data, None) or Ran(None, STEP)."""
+    deadline = time.monotonic() + _DEADLINE
+    try:
+        d = tempfile.mkdtemp(prefix="tapglass-ts-")
+    except OSError:
+        return Ran(None, STEP_UNREADABLE)
+    try:
+        fd = os.open(os.path.join(d, "out"), os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY, 0o600)
+    except OSError:
+        shutil.rmtree(d, True)
+        return Ran(None, STEP_UNREADABLE)
+    try:
+        argv = [binary, *_ARGS[which]]
+        kw = {}
+        if os.name == "nt":
+            kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=subprocess.DEVNULL,
+                                 close_fds=True, start_new_session=(os.name != "nt"), shell=False, **kw)
+        over = False
+        while True:
+            if os.fstat(fd).st_size > _CAP:
+                over = True
+            if child.poll() is not None or over or time.monotonic() >= deadline:
+                break
+            time.sleep(_POLL)
+        running = child.poll() is None
+        if os.name != "nt":
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            _reap_group(child.pid)
+        elif running:
+            child.kill()
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        if over or os.fstat(fd).st_size > _CAP:
+            return Ran(None, STEP_UNREADABLE)
+        if running:
+            return Ran(None, STEP_NO_ANSWER)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return Ran(None, STEP_UNREADABLE)
+        data = _drain(fd)
+        if data is None:
+            return Ran(None, STEP_UNREADABLE)
+        if child.returncode != 0 or not data or _load(data) is None:
+            return Ran(None, STEP_UNREADABLE)
+        return Ran(data, None)
+    except OSError:
+        return Ran(None, STEP_UNREADABLE)
+    finally:
+        os.close(fd)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def discover(setting, port):
+    """Find tailscale, run status and serve, and map the port to an origin. Never raises."""
+    binary = find_binary(setting)
+    if binary is None:
+        return Result(None, None, None, False, frozenset(), STEP_NOT_FOUND)
+    st_run = run(binary, "status")
+    if st_run.problem is not None:
+        return Result(None, None, None, False, frozenset(), st_run.problem)
+    st = parse_status(st_run.data)
+    if st.problem is not None:
+        return Result(None, None, None, False, frozenset(), st.problem)
+    got = run(binary, "serve")
+    if got.problem is not None:
+        return Result(None, None, None, False, frozenset(), got.problem)
+    sv = parse_serve(got.data, st.dns, port)
+    if not sv.mapped:
+        return Result(None, st.login, None, False, sv.used, step_serve_missing(port))
+    return Result(origin_for(st.dns, sv.https_port), st.login, sv.https_port, sv.funnel, sv.used, None)

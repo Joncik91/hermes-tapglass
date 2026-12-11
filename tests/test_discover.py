@@ -1,16 +1,24 @@
-"""Tailscale discovery, parse part (C1-C5). Real path: the parse functions run on tests/fixtures/tailscale/*.json,
+"""Tailscale discovery: the parse part (C1-C5) and running the program (C6-C11). Real path: the parse functions run on tests/fixtures/tailscale/*.json,
 scrubbed copies of what `tailscale status --json --peers=false` and `tailscale serve status --json` printed
 on a real host (Tailscale 1.104.6, 11 Dec 2026)."""
-import copy
+import ast
 import json
 import os
 import random
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "viewer"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 from tapglass import tsdiscover as T  # noqa: E402
 import server as S  # noqa: E402
 
@@ -306,6 +314,369 @@ class GeneratedServeConfigs(unittest.TestCase):
             got = T.pick_https_port(used)
             self.assertTrue(got is None or got not in used)
             self.assertEqual(got is None, {443, 8443, 10000} <= used)
+
+
+# ---- running the program (C6-C11) ---------------------------------------------------------------------------
+
+FAKE = os.path.join(ROOT, "tests", "fake_tailscale.py")
+NOT_FOUND = "Tailscale was not found"
+NO_ANSWER = "Tailscale did not answer"
+POSIX = os.name == "posix"
+LINUX = sys.platform.startswith("linux")
+
+
+def alive(pid):
+    """True while the process exists and is not a zombie (a killed orphan that nobody has reaped yet)."""
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+class Fake:
+    """A fake `tailscale` for one test: wrapper W (a path with a space and parentheses), and its state directory."""
+
+    def __init__(self, test, mode="ok"):
+        self.dir = tempfile.mkdtemp(prefix="tsfake-")
+        test.addCleanup(shutil.rmtree, self.dir, True)
+        self.state = os.path.join(self.dir, "state")
+        os.mkdir(self.state)
+        for name in ("status.json", "serve.json"):
+            shutil.copy(os.path.join(FIX, name), self.state)
+        with open(os.path.join(self.state, "foreign"), "w", encoding="utf-8") as f:
+            f.write("FOREIGN")
+        self.W = os.path.join(self.dir, "fake dir (x)", "tailscale")
+        os.mkdir(os.path.dirname(self.W))
+        with open(self.W, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nexec "%s" "%s" "%s" "$0" "$@"\n' % (sys.executable, FAKE, self.state))
+        os.chmod(self.W, 0o755)
+        self.mode(mode)
+
+    def mode(self, name):
+        with open(os.path.join(self.state, "mode"), "w", encoding="utf-8") as f:
+            f.write(name)
+
+    def calls(self):
+        path = os.path.join(self.state, "calls.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def gpid(self):
+        with open(os.path.join(self.state, "gpid"), encoding="utf-8") as f:
+            return int(f.read())
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.dict(T.CANDIDATES, {sys.platform: ()})   # a test never finds a real tailscale
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class CandidateLists(unittest.TestCase):
+    def test_C8_the_real_candidate_lists(self):
+        self.assertEqual(T.CANDIDATES["linux"], ("/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"))
+        self.assertEqual(T.CANDIDATES["darwin"], ("/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                                                  "/Applications/Tailscale.app/Contents/MacOS/Tailscale"))
+        self.assertEqual(T.CANDIDATES["win32"], ("C:\\Program Files\\Tailscale\\tailscale.exe",))
+
+
+if POSIX:
+    class RunTheProgram(Base):
+        def test_C6_argv_is_a_list_of_the_two_fixed_commands(self):
+            fk = Fake(self)
+            real, seen = subprocess.Popen, []
+
+            def spy(*a, **k):
+                fd = k.get("stdout")
+                seen.append((a, dict(k), isinstance(fd, int) and stat.S_ISREG(os.fstat(fd).st_mode)))
+                return real(*a, **k)
+
+            with mock.patch.object(subprocess, "Popen", spy):
+                res = T.discover(fk.W, P)
+            calls = fk.calls()
+            self.assertEqual([c["argv"] for c in calls], [[fk.W, "status", "--json", "--peers=false"],
+                                                          [fk.W, "serve", "status", "--json"]])
+            self.assertEqual([c["stdin"] for c in calls], ["", ""])
+            self.assertEqual(len(seen), 2)
+            for (a, k, regular), which in zip(seen, ("status", "serve")):
+                self.assertIsInstance(a[0], list)
+                self.assertEqual(a[0], [fk.W, *T._ARGS[which]])
+                self.assertTrue(all(isinstance(x, str) for x in a[0]))
+                self.assertIn(k.get("shell", False), (False,))
+                self.assertIs(k["stdin"], subprocess.DEVNULL)
+                self.assertTrue(regular, "stdout must be a regular file's descriptor")
+                self.assertIsNot(k["stdout"], subprocess.PIPE)
+                self.assertNotIn("cwd", k)
+            self.assertEqual(res.origin, "https://machine.example.ts.net:8443")
+            self.assertEqual(res.login, "owner@github")
+            self.assertIsNone(res.step)
+
+        def test_C6_run_returns_the_bytes(self):
+            fk = Fake(self)
+            got = T.run(fk.W, "status")
+            self.assertIsNone(got.problem)
+            with open(os.path.join(FIX, "status.json"), "rb") as f:
+                self.assertEqual(got.data, f.read())
+
+        def test_C7_no_path_search(self):
+            fk = Fake(self)
+            with tempfile.TemporaryDirectory() as d:
+                shutil.copy(fk.W, os.path.join(d, "tailscale"))
+                os.chmod(os.path.join(d, "tailscale"), 0o755)
+                env = {"PATH": d + os.pathsep + os.environ.get("PATH", "")}
+                with mock.patch.dict(os.environ, env):
+                    self.assertIsNone(T.find_binary(None))
+                    res = T.discover(None, P)
+            self.assertEqual(fk.calls(), [])
+            self.assertEqual(res.step, NOT_FOUND)
+            self.assertIsNone(res.origin)
+
+        def test_C8_binary_rules(self):
+            with tempfile.TemporaryDirectory() as d:
+                d = os.path.realpath(d)
+                sub = os.path.join(d, "adir")
+                os.mkdir(sub)
+                plain = os.path.join(d, "plain")
+                first = os.path.join(d, "first")
+                second = os.path.join(d, "second")
+                for path, mode in ((plain, 0o644), (first, 0o755), (second, 0o755)):
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write("#!/bin/sh\n")
+                    os.chmod(path, mode)
+                candidates = (os.path.join(d, "missing"), sub, plain, first, second)
+                with mock.patch.dict(T.CANDIDATES, {sys.platform: candidates}):
+                    self.assertEqual(T.find_binary(None), first)
+                    self.assertIsNone(T.find_binary(os.path.join(d, "gone")))
+                    self.assertEqual(T.find_binary(second), second)
+                    self.assertIsNone(T.find_binary(plain))
+                    self.assertIsNone(T.find_binary("tailscale"))
+                    cwd = os.getcwd()
+                    os.chdir(d)
+                    try:
+                        shutil.copy(first, os.path.join(d, "tailscale"))
+                        os.chmod(os.path.join(d, "tailscale"), 0o755)
+                        self.assertIsNone(T.find_binary("tailscale"))
+                    finally:
+                        os.chdir(cwd)
+
+    
+
+
+if POSIX:
+    class RunLimits(Base):
+        def run_mode(self, mode):
+            fk = Fake(self, mode)
+            td = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, td, True)
+            fds = len(os.listdir("/proc/self/fd")) if LINUX else None
+            started = time.monotonic()
+            with mock.patch.object(tempfile, "tempdir", td):
+                got = T.run(fk.W, "status")
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 5.0, mode)
+            self.assertEqual(os.listdir(td), [], "the temp dir is removed: " + mode)
+            if LINUX:
+                self.assertEqual(len(os.listdir("/proc/self/fd")), fds, "no descriptor left open: " + mode)
+                self.assertFalse(os.path.exists("/proc/%d" % fk.calls()[0]["pid"]), "the child is reaped: " + mode)
+            return fk, got
+
+        def test_C9_hang(self):
+            _, got = self.run_mode("hang")
+            self.assertEqual(got.problem, NO_ANSWER)
+            self.assertIsNone(got.data)
+
+        def test_C9_huge_is_refused_although_valid_json(self):
+            _, got = self.run_mode("huge")
+            self.assertEqual(got.problem, UNREADABLE)
+            self.assertIsNone(got.data)
+
+        def test_C9_fail_and_garbage(self):
+            for mode in ("fail", "garbage"):
+                _, got = self.run_mode(mode)
+                self.assertEqual(got.problem, UNREADABLE, mode)
+                self.assertIsNone(got.data, mode)
+
+        def test_C9_a_file_that_cannot_be_executed_is_a_step_not_an_exception(self):
+            td = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, td, True)
+            broken = os.path.join(td, "tailscale")
+            with open(broken, "w", encoding="utf-8") as f:
+                f.write("this is not a program\n")
+            os.chmod(broken, 0o755)
+            work = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, work, True)
+            fds = len(os.listdir("/proc/self/fd")) if LINUX else None
+            with mock.patch.object(tempfile, "tempdir", work):
+                got = T.run(broken, "status")
+                res = T.discover(broken, P)
+            self.assertEqual(got, T.Ran(None, UNREADABLE))
+            self.assertEqual(res.step, UNREADABLE)
+            self.assertIsNone(res.origin)
+            self.assertEqual(os.listdir(work), [])
+            if LINUX:
+                self.assertEqual(len(os.listdir("/proc/self/fd")), fds)
+
+        def test_C9_discover_reports_a_status_that_did_not_answer_as_such(self):
+            fk = Fake(self, "hang")
+            work = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, work, True)
+            with mock.patch.object(tempfile, "tempdir", work):
+                res = T.discover(fk.W, P)
+            self.assertEqual(res.step, NO_ANSWER)
+            self.assertIsNone(res.origin)
+            self.assertEqual(len(fk.calls()), 1, "serve is not run after a status that did not answer")
+
+        def test_C9_deeply_nested_json_within_the_size_cap_is_a_step_not_a_crash(self):
+            td = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, td, True)
+            deep = os.path.join(td, "tailscale")
+            with open(deep, "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\nexec "%s" -c "import sys; sys.stdout.write(%s)"\n'
+                        % (sys.executable, repr("[" * 20000 + "]" * 20000)))
+            os.chmod(deep, 0o755)
+            work = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, work, True)
+            with mock.patch.object(tempfile, "tempdir", work):
+                got = T.run(deep, "status")
+                res = T.discover(deep, P)
+            self.assertEqual(got, T.Ran(None, UNREADABLE))
+            self.assertEqual(res.step, UNREADABLE)
+            self.assertEqual(os.listdir(work), [])
+
+        def test_C9_the_parsers_do_not_crash_on_deeply_nested_json(self):
+            deep = ("[" * 20000 + "]" * 20000).encode()
+            self.assertIsNotNone(T.parse_status(deep).problem)
+            self.assertFalse(T.parse_serve(deep, HOST, P).mapped)
+
+        def test_C9_an_unusable_temp_location_is_a_step_not_an_exception(self):
+            fk = Fake(self)
+            gone = os.path.join(tempfile.mkdtemp(prefix="tsrun-"), "missing", "deeper")
+            self.addCleanup(shutil.rmtree, os.path.dirname(os.path.dirname(gone)), True)
+            with mock.patch.object(tempfile, "tempdir", gone):
+                got = T.run(fk.W, "status")
+                res = T.discover(fk.W, P)
+            self.assertEqual(got, T.Ran(None, UNREADABLE))
+            self.assertEqual(res.step, UNREADABLE)
+            self.assertEqual(fk.calls(), [], "the program is not started without a place for its output")
+
+        def test_C9_fork_grandchild_in_the_group_is_killed_after_the_child_exited(self):
+            fk, got = self.run_mode("fork")
+            self.assertEqual(got.problem, UNREADABLE)
+            gpid = fk.gpid()
+            self.addCleanup(lambda: alive(gpid) and os.kill(gpid, 9))
+            self.assertFalse(alive(gpid), "the same-group grandchild is gone")
+
+        def test_C9_escape_is_not_waited_for(self):
+            fk, got = self.run_mode("escape")
+            self.assertEqual(got.problem, NO_ANSWER)
+            gpid = fk.gpid()
+            self.addCleanup(lambda: alive(gpid) and os.kill(gpid, 9))
+
+
+if LINUX:
+    class RunSwap(Base):
+        def test_C11_the_output_path_can_be_swapped_but_the_open_file_is_read(self):
+            for mode in ("swap-fifo", "swap-link"):
+                fk = Fake(self, mode)
+                td = tempfile.mkdtemp(prefix="tsrun-")
+                self.addCleanup(shutil.rmtree, td, True)
+                box = {}
+
+                def call():
+                    with mock.patch.object(tempfile, "tempdir", td):
+                        box["got"] = T.run(fk.W, "status")
+
+                started = time.monotonic()
+                t = threading.Thread(target=call, daemon=True)
+                t.start()
+                t.join(5.0)
+                self.assertFalse(t.is_alive(), mode + ": run did not return in 5.0 s")
+                self.assertLess(time.monotonic() - started, 5.0)
+                got = box["got"]
+                self.assertIsNone(got.problem, mode)
+                self.assertEqual(T.parse_status(got.data).dns, HOST, mode)
+                with open(os.path.join(fk.state, "foreign"), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "FOREIGN")
+                self.assertEqual(os.listdir(td), [], mode)
+
+
+if sys.platform == "win32":
+    class RunLimitsWindows(unittest.TestCase):
+        def run_script(self, body):
+            d = tempfile.mkdtemp(prefix="tswin-")
+            self.addCleanup(shutil.rmtree, d, True)
+            with open(os.path.join(d, "status"), "w", encoding="utf-8") as f:
+                f.write(body)
+            cwd = os.getcwd()
+            os.chdir(d)
+            self.addCleanup(os.chdir, cwd)
+            with open(os.path.join(FIX, "status.json"), encoding="utf-8") as f:
+                self.fixture = f.read()
+            td = tempfile.mkdtemp(prefix="tsrun-")
+            self.addCleanup(shutil.rmtree, td, True)
+            started = time.monotonic()
+            with mock.patch.object(tempfile, "tempdir", td):
+                got = T.run(sys.executable, "status")
+            self.assertLess(time.monotonic() - started, 5.0)
+            self.assertEqual(os.listdir(td), [])
+            return got
+
+        def test_C9_hang(self):
+            self.assertEqual(self.run_script("import time\ntime.sleep(30)\n").problem, NO_ANSWER)
+
+        def test_C9_huge(self):
+            got = self.run_script("import sys\nsys.stdout.write(' ' * (300 * 1024))\n")
+            self.assertEqual(got.problem, UNREADABLE)
+
+        def test_C9_fail(self):
+            self.assertEqual(self.run_script("import sys\nsys.exit(1)\n").problem, UNREADABLE)
+
+
+class SourceShape(unittest.TestCase):
+    def test_C10_only_one_popen_and_no_other_way_to_start_a_program(self):
+        banned_os = ("system", "popen")
+        banned_sub = {"run", "call", "check_call", "check_output", "PIPE"}
+        popens = []
+        importers = []
+        for base, dirs, files in os.walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in ("tests", ".git", "__pycache__")]
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, "/")
+                with open(os.path.join(base, name), encoding="utf-8") as f:
+                    tree = ast.parse(f.read())
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import) and any(a.name.split(".")[0] in ("subprocess", "pty") for a in node.names):
+                        importers.append(path)
+                    if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in ("subprocess", "pty", "asyncio.subprocess"):
+                        importers.append(path)
+                    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                        owner, attr = node.value.id, node.attr
+                        self.assertFalse(owner == "os" and (attr in banned_os or attr.startswith(("exec", "spawn", "posix_spawn"))), (path, attr))
+                        self.assertFalse(owner == "pty" and attr == "spawn", path)
+                        self.assertFalse(owner == "subprocess" and attr in banned_sub, (path, attr))
+                        self.assertFalse(owner == "asyncio" and attr.startswith("create_subprocess"), (path, attr))
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen":
+                        popens.append((path, node))
+        self.assertEqual(set(importers), {"tapglass/tsdiscover.py"})
+        self.assertEqual([p for p, _ in popens], ["tapglass/tsdiscover.py"])
+        for kw in popens[0][1].keywords:
+            if kw.arg == "shell":
+                self.assertIsInstance(kw.value, ast.Constant)
+                self.assertIs(kw.value.value, False)
+        self.assertEqual(T._ARGS, {"status": ("status", "--json", "--peers=false"), "serve": ("serve", "status", "--json")})
+        with open(os.path.join(ROOT, "tapglass", "tsdiscover.py"), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                ([node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else [])
+            for name in names:
+                self.assertIn(name.split(".")[0], sys.stdlib_module_names, name)
 
 
 if __name__ == "__main__":
