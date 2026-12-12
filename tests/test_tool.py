@@ -314,7 +314,7 @@ class P(L):
 
     def test_P15_the_tool_takes_only_html(self):
         self.start()
-        self.assertEqual(list(self.ctx.tools), ["tapglass_page"])
+        self.assertEqual(list(self.ctx.tools), ["tapglass_page", "tapglass_app"])
         schema = self.ctx.tools["tapglass_page"]["schema"]
         self.assertEqual(schema["name"], "tapglass_page")
         parameters = schema["parameters"]

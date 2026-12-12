@@ -11,3 +11,4 @@ python_dependencies:
   - "cryptography>=42,<60"
 provides_tools:
   - tapglass_page
+  - tapglass_app

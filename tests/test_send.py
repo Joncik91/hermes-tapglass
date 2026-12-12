@@ -101,6 +101,24 @@ class L(Base):
         asyncio.run_coroutine_threadsafe(asyncio.sleep(0.2), self.x).result(5)     # let done callbacks run
         self.assertEqual(len(self.plugin._tasks), 0, "a finished button is still held")
 
+    def test_L5_a_lasting_button_is_never_scheduled_for_removal(self):
+        self.connect_telegram()
+        __import__(self.plugin.__name__ + ".tapglass.core")
+        core = sys.modules[self.plugin.__name__ + ".tapglass.core"]
+        real, scheduled = core._expire, []
+
+        def expire(*args):
+            scheduled.append(args[-1])
+            return real(*args)
+
+        core._expire = expire
+        self.assertIsNone(self.run_(self.plugin.send_button(7, URL, "Open", ttl=None)))
+        self.assertEqual(scheduled, [], "a removal is scheduled")
+        self.check_one_send_on_x()
+        self.assertEqual(len(self.plugin._tasks), 0, "a removal is scheduled")
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(1.5), self.x).result(5)
+        self.assertEqual(self.bot.deleted, [])
+
     def test_L3_a_caller_on_the_bot_loop_does_not_deadlock(self):
         self.connect_telegram()
         sent = asyncio.run_coroutine_threadsafe(self.plugin.send_button(7, URL, "Open"), self.x)

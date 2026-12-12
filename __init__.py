@@ -26,6 +26,19 @@ _NONE = "No page is stored for you. Ask the agent for one."
 _UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
 _USAGE = "Usage: /tapglass [on|off|status|setup]."
 _STATUS_UNPAIRED = "Viewer off. Missing: allow is not set. Send /tapglass setup."
+_APP_OK = ("App button sent. It stays in this chat: tapping it opens the app for as long as the app runs and "
+           "Tailscale Serve shares it.")
+_APP_ARGS = "Give exactly one argument: port, the local port (1 to 65535) your app listens on. Never a URL or host."
+_APP_SELF = "No button: port %d is the Tapglass viewer. Use tapglass_page for a page."
+_APP_OFF = "No button: Tapglass is off. Send /tapglass on first."
+_APP_SERVE = "No button: Tailscale Serve does not point at port %d.\n%s\nThen ask again."
+_APP_NO_HTTPS = ("No button: Tailscale Serve does not point at port %d, and 443, 8443 and 10000 are used. Share it on "
+                 "another HTTPS port with tailscale serve, then ask again.")
+_APP_FUNNEL = ("No button: Funnel is on for this address. Tapglass sends buttons only for apps private to your "
+               "tailnet.")
+_APP_STEP = "No button: %s. See docs/TROUBLESHOOTING.md."
+_APP_NOT_CONNECTED = "No button: Telegram is not connected yet. Ask again in a moment."
+_APP_BUTTON = "Open app on port %d"
 
 _SERVE_RUN = {
     "linux": "As an administrator (root), run:\ntailscale serve --bg --https=%d %d",
@@ -170,6 +183,58 @@ async def _tool(args, **_):
     except core.PageError as e:
         return _reply(False, "Page not stored: %s." % e)
     return _reply(**await _deliver(uid, page_id))
+
+
+async def _app(args, **_):
+    """The `tapglass_app` tool: check Serve shares the local port, then send a lasting button for it."""
+    from gateway import session_context
+
+    from .tapglass import core, tsdiscover
+    from .viewer import adapter
+
+    if not _LAUNCH:
+        return _reply(False, _PROFILE)
+    if not isinstance(args, dict) or set(args) != {"port"} or type(args["port"]) is not int \
+            or not 1 <= args["port"] <= 65535:
+        return _reply(False, _APP_ARGS)
+    uid, refusal = core.check_caller(_Allow(_ALLOW),
+                                     session_context.get_session_env("HERMES_SESSION_PLATFORM"),
+                                     session_context.get_session_env("HERMES_SESSION_CHAT_TYPE"),
+                                     session_context.get_session_env("HERMES_SESSION_CHAT_ID"),
+                                     session_context.get_session_env("HERMES_SESSION_USER_ID"))
+    if refusal is not None:
+        return _reply(False, refusal)
+    if os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
+        return _reply(False, _APP_OFF)
+    instance = adapter.latest()
+    viewer_port = instance.port if instance is not None and instance.port is not None else _PORT
+    if args["port"] == viewer_port:
+        return _reply(False, _APP_SELF % viewer_port)
+    if not _TS_OK:
+        return _reply(False, _APP_STEP % "config tailscale")
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(tsdiscover.discover, _TS, args["port"]), 8)
+    except asyncio.TimeoutError:
+        return _reply(False, _APP_STEP % tsdiscover.STEP_NO_ANSWER)
+    if result.step == tsdiscover.step_serve_missing(args["port"]):
+        https_port = tsdiscover.pick_https_port(result.used)
+        if https_port is None:
+            return _reply(False, _APP_NO_HTTPS % args["port"])
+        serve = _SERVE_RUN.get(_OS, _SERVE_RUN["linux"])
+        return _reply(False, _APP_SERVE % (args["port"], serve % (https_port, args["port"])))
+    if result.step is not None:
+        return _reply(False, _APP_STEP % result.step)
+    if result.funnel:
+        return _reply(False, _APP_FUNNEL)
+    url = result.origin + "/"
+    try:
+        answer = await send_button(uid, url, _APP_BUTTON % args["port"], ttl=None)
+    except Exception as e:
+        log.warning("tapglass: app button send failed (%s)", type(e).__name__)
+        return _reply(False, _UNKNOWN % type(e).__name__)
+    if answer is not None:
+        return _reply(False, _APP_NOT_CONNECTED)
+    return _reply(True, _APP_OK)
 
 
 def _write_off_marker():
@@ -400,6 +465,16 @@ def register(ctx):
                                "properties": {"html": {"type": "string",
                                                        "description": "The complete self-contained HTML page."}},
                                "required": ["html"], "additionalProperties": False}})
+    ctx.register_tool(
+        name="tapglass_app", toolset="tapglass", handler=_app, is_async=True,
+        schema={"name": "tapglass_app",
+                "description": "Send the user a Telegram button that opens a web app already running on THIS "
+                               "machine, through its Tailscale Serve HTTPS address. Give only the local port, "
+                               "never a URL or host. The port must be shared with `tailscale serve` (the reply "
+                               "gives the line if not) and must not use Funnel. The button stays in the chat.",
+                "parameters": {"type": "object",
+                               "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}},
+                               "required": ["port"], "additionalProperties": False}})
     ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status|setup]")
 
 
@@ -411,6 +486,8 @@ async def _send_and_schedule(bot, chat_id, url, text, ttl):
 
     message = await bot.send_message(chat_id=chat_id, text=text,
                                      reply_markup=core._markup(telegram, url, text))
+    if ttl is None:
+        return
     task = asyncio.get_running_loop().create_task(core._expire(bot, chat_id, message.message_id, ttl))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
