@@ -494,6 +494,18 @@ if POSIX:
             self.assertEqual(got.problem, UNREADABLE)
             self.assertIsNone(got.data)
 
+        def test_C9_a_temp_dir_that_is_briefly_held_is_still_removed(self):
+            # Windows: a program can still hold the output file for a moment after it is stopped.
+            real, tries = shutil.rmtree, []
+
+            def held_once(path, *args, **kwargs):
+                tries.append(path)
+                if len(tries) > 1:
+                    real(path, *args, **kwargs)
+
+            with mock.patch.object(T.shutil, "rmtree", held_once):
+                self.run_mode("fail")
+
         def test_C9_fail_and_garbage(self):
             for mode in ("fail", "garbage"):
                 _, got = self.run_mode(mode)

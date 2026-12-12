@@ -292,7 +292,11 @@ def run(binary, which):
         return Ran(None, STEP_UNREADABLE)
     finally:
         os.close(fd)
-        shutil.rmtree(d, ignore_errors=True)
+        for _ in range(20):  # Windows: a program just stopped may still hold the file
+            shutil.rmtree(d, ignore_errors=True)
+            if not os.path.exists(d):
+                break
+            time.sleep(0.05)
 
 
 def discover(setting, port):
