@@ -18,12 +18,44 @@ Pick the commit you want to run, then:
 
 ```sh
 hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable
+hermes gateway restart
 ```
 
 `SHA` is the full 40-character commit id. `--yes-deps` accepts the one Python
 dependency, `cryptography`.
 
-## Set up Tailscale Serve
+## Configure
+
+1. Send `/tapglass setup` to your bot in a private chat. It prints the
+   commands still needed, numbered, for example one Tailscale Serve line in
+   the shape `sudo tailscale serve --bg --https=PORT LOCALPORT`, then the
+   settings to set and `hermes gateway restart`.
+2. Run the commands it prints, in order.
+3. Send `/tapglass setup` again. When nothing is left, it answers `Ready`.
+
+Tapglass never asks you to run anything else as administrator.
+
+If you prefer to choose the values yourself, or the setup command cannot find
+something, see [Manual setup](#manual-setup) below.
+
+All settings are in [CONFIG.md](CONFIG.md). **Restart the gateway after
+install, enable, disable or a settings change.**
+
+Tapglass writes to the Hermes log, `~/.hermes/logs/agent.log` (not
+`gateway.log`). It shows `tapglass: viewer listening on 127.0.0.1:8787`.
+
+## Check that it works
+
+1. Send `/tapglass status` to your bot. It says the viewer is on. If it lists
+   something as `Missing`, run the setup command it names.
+2. Send `/new`, then ask for a page: "Make me a page that says hello."
+3. Tap **Open page**. The page opens in Telegram.
+4. Tap the same button again. It is refused (`Denied. Ask for a new button.`). A
+   button works once.
+
+## Manual setup
+
+Your numeric Telegram user id is shown by sending `/whoami` to your bot.
 
 Serve gives the viewer an HTTPS address that only your tailnet can reach.
 **Never turn on Funnel for this port**, and **never `tailscale serve reset`**
@@ -74,9 +106,7 @@ The address then ends in `:8443` (for example `https://MACHINE.TAILNET.ts.net:84
 If port 8787 is taken by another program, set `port` (see [CONFIG.md](CONFIG.md))
 and point Serve at that port.
 
-## Configure
-
-Your numeric Telegram user id is shown by sending `/whoami` to your bot.
+### Settings by hand
 
 ```sh
 hermes config set plugins.entries.tapglass.settings.origin https://MACHINE.TAILNET.ts.net
@@ -85,23 +115,9 @@ hermes gateway restart
 ```
 
 Recommended: also name your Tailscale login, so other people on your tailnet are
-refused before they reach sign-in:
+refused before they reach sign-in (or set it to `none` to turn the check off):
 
 ```sh
 hermes config set plugins.entries.tapglass.settings.ts_login YOUR-TAILSCALE-LOGIN
 hermes gateway restart
 ```
-
-All settings are in [CONFIG.md](CONFIG.md). **Restart the gateway
-after install, enable, disable or a settings change.**
-
-Tapglass writes to the Hermes log, `~/.hermes/logs/agent.log` (not `gateway.log`). It shows
-`tapglass: viewer listening on 127.0.0.1:8787`.
-
-## Check that it works
-
-1. Send `/tapglass status` to your bot. It says the viewer is on.
-2. Send `/new`, then ask for a page: "Make me a page that says hello."
-3. Tap **Open page**. The page opens in Telegram.
-4. Tap the same button again. It is refused (`Denied. Ask for a new button.`). A
-   button works once.

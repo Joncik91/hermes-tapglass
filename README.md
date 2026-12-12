@@ -9,12 +9,12 @@ network.
 
 - Only the one Telegram user you configure can open a page.
 - Nothing is public: the viewer listens on `127.0.0.1` only. Tailscale Serve
-  makes it reachable to your tailnet.
+  makes it reachable to your tailnet. Funnel is refused.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.
 - No bot token is read: sign-ins are checked with Telegram's public key.
 
-**Status:** early release (0.1.0). Tested on Linux with a real phone. macOS and
-Windows pass the automated tests in CI and are not yet tested live.
+**Status:** early release (0.2.0). Tested on Linux with a real phone. macOS
+and Windows pass the automated tests in CI and are not yet tested live.
 
 **Read [SECURITY.md](SECURITY.md) first.** The viewer runs inside the Hermes
 gateway, as the Hermes user. A tricked agent, or anyone who exploits a flaw in
@@ -27,16 +27,19 @@ machine and on your phone.
 
 ```sh
 hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable
+hermes gateway restart
 ```
 
-`SHA` is the full 40-character commit you chose to run. Then set up Tailscale
-Serve, configure the plugin and restart the gateway: [docs/INSTALL.md](docs/INSTALL.md).
+Then send `/tapglass setup` to your bot. On a first run it prints the commands
+to run (typically a Tailscale Serve line, the `allow` setting and a gateway
+restart); once you have run them and send it again, it says `Ready`.
+Details: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Documentation
 
 | Page | What is in it |
 |---|---|
-| [Install and set up](docs/INSTALL.md) | requirements, Serve for Linux, macOS and Windows, configuration, first check |
+| [Install and set up](docs/INSTALL.md) | requirements, setup, configuration, first check, manual setup |
 | [Using Tapglass](docs/USAGE.md) | commands, turning it off, limits and retention |
 | [Settings](docs/CONFIG.md) | every setting |
 | [Update and uninstall](docs/MAINTENANCE.md) | moving to a new commit, removing everything |

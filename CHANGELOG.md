@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- New command `/tapglass setup`: it prints the commands still needed (usually
+  one Tailscale Serve line and an `allow` line), and `Ready` when nothing is
+  left.
+- `origin` and the Tailscale login are found from Tailscale when unset, so
+  most installs need no Serve lookup by hand.
+- Set `ts_login none` to turn the login check off.
+- New setting `tailscale`: the full path to the binary, when it is not in a
+  standard place.
+- A Funnel address is refused: the viewer stays private to your tailnet.
+- When the local port is busy, `/tapglass setup` suggests a free port.
+- Upgrading: an install without `ts_login` now takes the login from Tailscale
+  and refuses other logins; set `ts_login none` to turn that off; when
+  Tailscale reports no login (a tagged machine) the check stays off.
+
 ## 0.1.0 (unreleased)
 
 First release.

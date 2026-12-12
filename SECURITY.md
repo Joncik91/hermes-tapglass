@@ -32,7 +32,9 @@ user.
    with a token this process made. It does not prove which button was tapped,
    or that the user consented to anything.
 3. While the viewer is on, any admitted device can reach the health check.
-   Without `ts_login` it can also reach the sign-in page and its script.
+   When there is no login check — `ts_login` is `none`, or it is unset and
+   Tailscale reports no login (for example a tagged machine) — it can also
+   reach the sign-in page and its script.
 4. `ts_login` does not stop local processes: they reach the port directly and
    can send any header. Another operating-system user on the machine is such a
    process.
@@ -57,15 +59,41 @@ user.
 13. Folders above `<Hermes home>/tapglass` are not checked: whoever can write
     them can swap the page store.
 
-## Not tested live
+## What Tapglass runs
 
-No part of this release has been tested on a real phone, a real tailnet, macOS
-or Windows.
+To find your setup, Tapglass runs one program, `tailscale`, with one of two
+argv and no other arguments:
+
+- `tailscale status --json --peers=false`
+- `tailscale serve status --json`
+
+Each runs with `shell=False`, so never through a shell, with no input on
+stdin. Its output is capped at 256 KiB and each run has a 2 seconds deadline.
+It never changes Tailscale: Serve shares, Funnel and the rest of the tailnet
+are only read.
+
+Which program is run comes from the `tailscale` setting, or else the first
+standard place. **Tapglass does not check that this file is Tailscale: anyone
+who can change your settings or that file can make it run another program as
+the Hermes user.** A program it starts that leaves its process group, or any
+program it starts on Windows, is not stopped.
+
+Why this matters: the plugin runs inside the agent's process, so anything it
+can do, a tricked agent can make it do. Changing Serve needs root or Tailscale
+operator rights, and an operator can also turn on Funnel, which exposes a port
+to the public internet. That is why Tapglass only reads, and the one line that
+exposes a port is typed by a person.
+
+## Tested
+
+Linux was tested live with a real phone on 0.1.0. macOS and Windows have not
+been tested live; they pass the automated tests only. The `/tapglass setup`
+command is covered by automated tests only.
 
 ## Privileges
 
-Tapglass needs no root. The only privileged step is configuring Tailscale Serve
-(`sudo` on Linux).
+Tapglass needs no root. The only privileged step is the Tailscale Serve line,
+and it is run by a person, never by the plugin (`sudo` on Linux).
 
 ## Reporting a vulnerability
 
