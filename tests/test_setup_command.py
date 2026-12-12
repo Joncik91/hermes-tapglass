@@ -20,8 +20,8 @@ from test_adapter import Base as AdapterBase, bind_error, free_port, load_plugin
 from test_discover import Fake  # noqa: E402
 from test_setup import HOST, ORIGIN, LOGIN, POSIX, put, serve_config, viewer_threads  # noqa: E402
 
-SERVE = {"linux": "1. As an administrator, run:\nsudo tailscale serve --bg --https=%d %d",
-         "darwin": "1. Run (add sudo in front if it is refused):\ntailscale serve --bg --https=%d %d",
+SERVE = {"linux": "1. As an administrator (root), run:\ntailscale serve --bg --https=%d %d",
+         "darwin": "1. Run (as an administrator if it is refused):\ntailscale serve --bg --https=%d %d",
          "win32": "1. In an Administrator terminal, run:\ntailscale serve --bg --https=%d %d"}
 RUNNER = "As the user that runs Hermes, run:\n"
 ALLOW_LINE = "hermes config set plugins.entries.tapglass.settings.allow %d\n"
@@ -224,8 +224,8 @@ if POSIX:
                 os.mkdir(directory)
                 good.append(shutil.copy(self.fake.W, os.path.join(directory, "tailscale")))
             bad = ["relative/tailscale", "", 5, ["/usr/bin/tailscale"], "/x\x00y", "/a\nb"]
-            serve_line = {"linux": r"sudo tailscale serve --bg --https=(443|8443|10000) [0-9]{4,5}"}
-            serve_line["darwin"] = serve_line["win32"] = serve_line["linux"][len("sudo "):]
+            serve_line = dict.fromkeys(("linux", "darwin", "win32"),
+                                       r"tailscale serve --bg --https=(443|8443|10000) [0-9]{4,5}")
             hermes_line = (r"hermes (config set plugins\.entries\.tapglass\.settings\.(allow|port) [0-9]+"
                            r"|gateway restart)")
             seen = {"serve": 0, "hermes": 0}

@@ -28,8 +28,8 @@ _USAGE = "Usage: /tapglass [on|off|status|setup]."
 _STATUS_UNPAIRED = "Viewer off. Missing: allow is not set. Send /tapglass setup."
 
 _SERVE_RUN = {
-    "linux": "As an administrator, run:\nsudo tailscale serve --bg --https=%d %d",
-    "darwin": "Run (add sudo in front if it is refused):\ntailscale serve --bg --https=%d %d",
+    "linux": "As an administrator (root), run:\ntailscale serve --bg --https=%d %d",
+    "darwin": "Run (as an administrator if it is refused):\ntailscale serve --bg --https=%d %d",
     "win32": "In an Administrator terminal, run:\ntailscale serve --bg --https=%d %d",
 }
 _HERMES_HEAD = "As the user that runs Hermes, run:"

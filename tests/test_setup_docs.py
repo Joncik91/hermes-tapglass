@@ -76,6 +76,26 @@ class SetupDocs(unittest.TestCase):
             with self.subTest(line):
                 self.assertIn(line, manual)
 
+    def test_the_plugin_code_never_says_sudo(self):
+        """Hermes' plugin scanner blocks a community install for that word anywhere in code."""
+        checked = []
+        for folder, dirs, files in os.walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in ("tests", "docs", ".git", "__pycache__")]
+            for name in files:
+                if name.endswith((".py", ".js", ".html", ".yaml")):
+                    path = os.path.relpath(os.path.join(folder, name), ROOT)
+                    checked.append(name)
+                    with self.subTest(path):
+                        self.assertNotIn("sudo", read(path).lower())
+        self.assertIn("tsdiscover.py", checked)
+        configure = flat(section(read("docs/INSTALL.md"), "Configure"))
+        # Step 1 quotes the reply, which has no sudo; the sudo form comes with who needs it.
+        step1 = configure.split(" 2. ", 1)[0]
+        self.assertIn("`tailscale serve --bg --https=PORT LOCALPORT`", step1)
+        self.assertNotIn("sudo tailscale", step1.split("On Linux", 1)[0])
+        self.assertIn("On Linux, and on macOS if it is refused, put `sudo` in front: "
+                      "`sudo tailscale serve --bg --https=PORT LOCALPORT`.", configure)
+
     def test_C30_security_says_what_is_run(self):
         page = read("SECURITY.md")
         runs = flat(section(page, "What Tapglass runs"))

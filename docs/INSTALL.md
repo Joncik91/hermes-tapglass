@@ -28,8 +28,8 @@ dependency, `cryptography`.
 
 1. Send `/tapglass setup` to your bot in a private chat. It prints the
    commands still needed, numbered, for example one Tailscale Serve line in
-   the shape `sudo tailscale serve --bg --https=PORT LOCALPORT`, then the
-   settings to set and `hermes gateway restart`.
+   the shape `tailscale serve --bg --https=PORT LOCALPORT`, then the settings
+   to set and `hermes gateway restart`. On Linux, and on macOS if it is refused, put `sudo` in front: `sudo tailscale serve --bg --https=PORT LOCALPORT`.
 2. Run the commands it prints, in order.
 3. Send `/tapglass setup` again. When nothing is left, it answers `Ready`.
 
