@@ -37,9 +37,9 @@ class SetupDocs(unittest.TestCase):
         self.assertIn("\nversion: 0.2.0\n", read("plugin.yaml"))
         changelog = read("CHANGELOG.md")
         first = re.search(r"^## .*$", changelog, re.M).group(0)
-        self.assertEqual(first, "## 0.2.0 (unreleased)")
+        self.assertEqual(first, "## 0.2.0 (2026-12-12)")
         self.assertIn("\n## 0.1.0 (unreleased)\n", changelog)
-        entry = changelog.split("## 0.2.0 (unreleased)", 1)[1].split("\n## ", 1)[0]
+        entry = changelog.split("## 0.2.0 (2026-12-12)", 1)[1].split("\n## ", 1)[0]
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M))).lower()
         for words in ("/tapglass setup", "from tailscale", "ts_login none", "`tailscale`", "funnel", "free port"):
             with self.subTest(words):

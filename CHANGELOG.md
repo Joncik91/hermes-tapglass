@@ -17,7 +17,7 @@
   and refuses other logins; set `ts_login none` to turn that off; when
   Tailscale reports no login (a tagged machine) the check stays off.
 
-## 0.1.0 (not released)
+## 0.1.0 (unreleased)
 
 First release.
 
