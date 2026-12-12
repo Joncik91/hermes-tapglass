@@ -1,5 +1,6 @@
 """Tapglass Hermes plugin: an always-on viewer for pages the agent hands over, opened from a Telegram button."""
 import asyncio
+import errno
 import hashlib
 import hmac
 import http.client
@@ -7,9 +8,13 @@ import json
 import logging
 import os
 import secrets
+import socket
+import sys
 import time
 
 log = logging.getLogger("tapglass")
+
+_OS = sys.platform
 
 _PROFILE = "Tapglass runs only in this gateway's main profile."
 _OK = ("Page ready. Its button is in this chat: it opens this page once, within 5 minutes. "
@@ -21,11 +26,28 @@ _NONE = "No page is stored for you. Ask the agent for one."
 _UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
 _USAGE = "Usage: /tapglass [on|off|status]."
 
+_SERVE_RUN = {
+    "linux": "As an administrator, run:\nsudo tailscale serve --bg --https=%d %d",
+    "darwin": "Run (add sudo in front if it is refused):\ntailscale serve --bg --https=%d %d",
+    "win32": "In an Administrator terminal, run:\ntailscale serve --bg --https=%d %d",
+}
+_HERMES_HEAD = "As the user that runs Hermes, run:"
+_HERMES_ALLOW = "hermes config set plugins.entries.tapglass.settings.allow %d"
+_HERMES_PORT = "hermes config set plugins.entries.tapglass.settings.port %d"
+_HERMES_RESTART = "hermes gateway restart"
+_SETUP_AGAIN = "Then send /tapglass setup again."
+_SETUP_OFF = "Tapglass setup. The viewer is off. Send /tapglass on to turn it on."
+_TROUBLE = "See docs/TROUBLESHOOTING.md."
+_NO_SERVE_PORT = "no free Serve HTTPS port (443, 8443 and 10000 are used)"
+
 _bound = None  # (bot, loop) once the Telegram handler has run on the gateway loop
 _tasks = set()  # strong references to running expire tasks, until they end
 _LAUNCH = False  # this process is the launch profile, captured once at register()
 _HOME = None     # the Hermes home path, captured once at register()
 _ALLOW = None    # the single allowed Telegram user id, captured once at register()
+_TS = None       # the tailscale setting, captured once at register()
+_TS_OK = True    # whether the tailscale setting is valid, captured once at register()
+_PORT = 8787     # the local port setting, captured once at register()
 
 
 class _Allow:
@@ -165,6 +187,108 @@ def _remove_off_marker():
     core._unlink_quietly(os.path.join(_HOME, "tapglass", "off"))
 
 
+def _blocked(step):
+    """The reply when one problem blocks everything: the step, then the try-again line."""
+    return "1. %s. %s\n2. %s" % (step, _TROUBLE, _SETUP_AGAIN)
+
+
+def _port_setting(value):
+    """The local port as the adapter validates it, else the adapter's default."""
+    if value is None:
+        return 8787
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    if (is_int or (isinstance(value, str) and value.isascii() and value.isdecimal())) \
+            and 1024 <= int(value) <= 65535:
+        return int(value)
+    return 8787
+
+
+def _effective_port(adapter, port):
+    """The port the viewer can really bind: P, or the suggested free port when P is held by another program."""
+    from .viewer import adapter as adapter_module
+
+    if adapter is not None and adapter.listening:
+        return port
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        adapter_module._set_sock_options(sock)
+        sock.bind(("127.0.0.1", port))
+    except OSError as e:
+        sock.close()
+        if e.errno == errno.EADDRINUSE:
+            return adapter_module._free_port(port)
+        return port
+    sock.close()
+    return port
+
+
+async def _setup(uid):
+    """/tapglass setup: discover the setup state and answer with the needed numbered blocks."""
+    from .tapglass import tsdiscover
+    from .viewer import adapter
+
+    unpaired = _ALLOW is None
+    head = "Tapglass setup." + (" Your Telegram id is %d." % uid if unpaired else "")
+    instance = adapter.latest()
+    if not _TS_OK:
+        return head + "\n" + _blocked("the viewer could not start (config tailscale)")
+    port = instance.port if instance is not None and instance.port is not None else _PORT
+    effective = _effective_port(instance, port)
+    if effective is None:
+        return head + "\n" + _blocked("no free local port from %d to %d" % (port, min(port + 20, 65535)))
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(tsdiscover.discover, _TS, effective), 8)
+    except asyncio.TimeoutError:
+        return head + "\n" + _blocked(tsdiscover.STEP_NO_ANSWER)
+
+    lines = [head]
+    n = 0
+    if result.step is not None and result.step != tsdiscover.step_serve_missing(effective):
+        return head + "\n" + _blocked(result.step)
+    if result.funnel:
+        return head + "\n" + _blocked(tsdiscover.STEP_FUNNEL)
+    if result.step is None and effective == port and not unpaired \
+            and os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
+        return _SETUP_OFF
+    if result.step is not None:
+        https_port = tsdiscover.pick_https_port(result.used)
+        if https_port is None:
+            return head + "\n" + _blocked(_NO_SERVE_PORT)
+        n += 1
+        serve = _SERVE_RUN.get(_OS, _SERVE_RUN["linux"])
+        lines.append("%d. %s" % (n, serve % (https_port, effective)))
+    hermes = []
+    if unpaired:
+        hermes.append(_HERMES_ALLOW % uid)
+    if effective != port:
+        hermes.append(_HERMES_PORT % effective)
+    if hermes:
+        hermes.append(_HERMES_RESTART)
+        n += 1
+        lines.append("%d. %s" % (n, _HERMES_HEAD))
+        lines.extend(hermes)
+    if n:
+        lines.append("%d. %s" % (n + 1, _SETUP_AGAIN))
+        return "\n".join(lines)
+
+    started = instance is not None and await instance.connect()
+    if started and instance.listening and instance.origin:
+        if instance._login_none:
+            check = "off"
+        elif instance._ts_login is not None:
+            check = instance._ts_login
+        elif result.login:
+            check = result.login
+        else:
+            check = "off"
+        return "Ready. The viewer is on at %s. Login check: %s." % (instance.origin, check)
+    step = instance.setup_step if instance is not None else None
+    if not step:
+        reason = (instance.fail_reason if instance is not None else None) or "viewer off"
+        step = "the viewer could not start (%s)" % reason
+    return head + "\n" + _blocked(step)
+
+
 async def _command(raw_args, *, source=None, **_):
     """/tapglass, /tapglass on|off|status."""
     from .tapglass import core
@@ -174,11 +298,15 @@ async def _command(raw_args, *, source=None, **_):
         return _PROFILE
     if source is None:
         return "Not allowed."
+    arg = (raw_args or "").strip()
+    # with `allow` unset, /tapglass setup may still run from the user's own private chat: it pairs them
     uid, refusal = core.check_caller(_Allow(_ALLOW), source.platform.value, source.chat_type,
                                      source.chat_id, source.user_id)
+    if refusal is not None and arg == "setup" and _ALLOW is None and refusal == "Not allowed.":
+        uid, refusal = core.check_caller(_Allow(core._int(source.user_id)), source.platform.value,
+                                         source.chat_type, source.chat_id, source.user_id)
     if refusal is not None:
         return refusal
-    arg = (raw_args or "").strip()
     if arg == "":
         page_id = core.latest_page(_HOME, uid)
         if page_id is None:
@@ -207,6 +335,8 @@ async def _command(raw_args, *, source=None, **_):
         if instance is not None and instance.listening:
             return "Viewer on, %d pages stored." % n
         return "Viewer off, %d pages stored." % n
+    if arg == "setup":
+        return await _setup(uid)
     return _USAGE
 
 
@@ -214,10 +344,13 @@ def register(ctx):
     """Register everything on the main thread; the tool and command read only what is captured here."""
     from .viewer import adapter
 
-    global _LAUNCH, _HOME, _ALLOW
+    global _LAUNCH, _HOME, _ALLOW, _TS, _TS_OK, _PORT
     adapter.register(ctx)
     _LAUNCH = adapter.launch_flag()
     _HOME = adapter.hermes_home()
+    _TS = ctx.get_config("tailscale")
+    _TS_OK = adapter.valid_tailscale(_TS)
+    _PORT = _port_setting(ctx.get_config("port"))
     _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
     ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"])
     ctx.register_tool(
