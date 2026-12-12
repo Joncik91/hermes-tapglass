@@ -1,7 +1,7 @@
 name: tapglass
-version: 0.2.0
+version: 0.3.0
 license: MIT
-description: Show a page your agent made in a private Telegram Mini App, served from your own machine over your tailnet. Adds the tool tapglass_page and the command /tapglass.
+description: Show a page your agent made in a private Telegram Mini App, served from your own machine over your tailnet. Adds the tools tapglass_page and tapglass_app and the command /tapglass.
 kind: platform
 manifest_version: 2
 api_version: 1

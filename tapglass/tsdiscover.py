@@ -133,6 +133,35 @@ def _mapped_ports(cfg, dns, port):
     return mapped
 
 
+def _proxy_targets(proxy, port):
+    """True for a Proxy string that is one of the port's forms, with or without a path."""
+    if not isinstance(proxy, str):
+        return False
+    value = proxy.rstrip("/")
+    return any(value == form % port or value.startswith((form % port) + "/") for form in _PROXY_FORMS)
+
+
+def _reaching_keys(cfg, port):
+    """Web keys (host:port) of any block whose Handlers hold a Proxy that targets port."""
+    keys = set()
+    for b in _blocks(cfg):
+        web = b.get("Web")
+        if not _is_dict(web):
+            continue
+        for key, entry in web.items():
+            handlers = entry.get("Handlers") if _is_dict(entry) else None
+            if not _is_dict(handlers):
+                continue
+            if any(_is_dict(h) and _proxy_targets(h.get("Proxy"), port) for h in handlers.values()):
+                keys.add(key)
+    return keys
+
+
+def _funnel_allowed(cfg, key):
+    """True when some block allows Funnel for the key."""
+    return any(_is_dict(b.get("AllowFunnel")) and b["AllowFunnel"].get(key) is True for b in _blocks(cfg))
+
+
 def parse_serve(data, dns, port):
     """Parse serve JSON into Served(mapped, https_port, funnel, used)."""
     cfg = _load(data)
@@ -143,11 +172,7 @@ def parse_serve(data, dns, port):
     if not mapped:
         return Served(False, None, False, used)
     https_port = 443 if 443 in mapped else min(mapped)
-    key = "%s:%d" % (dns, https_port)
-    funnel = any(
-        _is_dict(b.get("AllowFunnel")) and b["AllowFunnel"].get(key) is True
-        for b in _blocks(cfg)
-    )
+    funnel = any(_funnel_allowed(cfg, key) for key in _reaching_keys(cfg, port))
     return Served(True, https_port, funnel, used)
 
 

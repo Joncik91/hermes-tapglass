@@ -18,6 +18,22 @@ works once, within 5 minutes, and is then removed.
 | `/tapglass off` | closes the viewer, and keeps it closed after restarts |
 | `/tapglass on` | opens it again |
 
+## Apps
+
+Ask the agent to share a web app that already runs on this machine:
+
+> Open my app on port 3000.
+
+The agent calls `tapglass_app` and a button **Open app on port 3000** appears.
+The button stays in the chat: tapping it opens the app for as long as the app
+runs and Tailscale Serve shares it. Apps are not authenticated by Tapglass:
+any device your tailnet admits can open the app in a browser, without
+Telegram. Bind your apps to `127.0.0.1` so only Serve reaches them.
+
+`/tapglass off` stops new app buttons. It cannot take back one already sent.
+To stop sharing, run `tailscale serve --https=PORT off`: on Linux put `sudo`
+in front; on macOS add `sudo` if it is refused.
+
 ## Turn it off
 
 Send `/tapglass off`. This closes the listener; old buttons stop working.

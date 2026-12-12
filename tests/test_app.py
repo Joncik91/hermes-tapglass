@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -322,9 +323,77 @@ if POSIX:
             self.start()
             self.assert_sent({"port": 49374}, "https://machine.example.ts.net:10000/")
 
+        def test_B3_funnel_on_a_second_mapping_refuses_the_tool_and_setup(self):
+            self.start()
+
+            def twice(port):
+                config = mapping({443: port, 8443: port})
+                config["AllowFunnel"] = {"%s:8443" % HOST: True}
+                return config
+
+            self.serve(twice(self.U))
+            self.assert_refused({"port": self.U}, APP_FUNNEL)
+            self.serve(twice(self.port))
+            self.assertEqual(self.command("setup"),
+                             "Tapglass setup.\n1. Funnel is on for this address. See docs/TROUBLESHOOTING.md.\n"
+                             "2. Then send /tapglass setup again.")
+
     for _name in [n for n in dir(L) if n.startswith("test_L")]:      # inherit the fixture, not the L tests
         setattr(App, _name, None)
 del L
+
+
+def read(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def flat(text):
+    return " ".join(text.split())
+
+
+def section(text, heading):
+    parts = text.split("\n## " + heading + "\n", 1)
+    return parts[1].split("\n## ", 1)[0] if len(parts) == 2 else ""
+
+
+class AppDocs(unittest.TestCase):
+    def test_B4_the_docs_say_what_an_app_button_is_and_is_not(self):
+        for path, heading, phrases in (
+                ("docs/USAGE.md", "Apps", ("`tapglass_app`", "Open app on port", "stays in the chat",
+                                           "any device your tailnet admits", "without Telegram", "`/tapglass off`",
+                                           "127.0.0.1", "tailscale serve --https=PORT off")),
+                ("SECURITY.md", "Apps", ("not sandboxed", "initData", "any device your tailnet admits",
+                                         "cannot take back", "cookies", "Funnel",
+                                         "the viewer also needs a launch token")),
+                ("SECURITY.md", "Tested", ("`tapglass_app`",))):
+            body = flat(section(read(path), heading))
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, body)
+        readme = read("README.md")
+        self.assertIn("`tapglass_app`", readme)
+        self.assertLessEqual(len(readme.splitlines()), 70)
+        rows = [line for line in read("docs/TROUBLESHOOTING.md").splitlines() if line.startswith("|")]
+        firsts = [line.split("|")[1] for line in rows]
+        for words in ("is the Tapglass viewer", "Tapglass is off"):
+            with self.subTest(words):
+                self.assertTrue(any(words in cell for cell in firsts), words)
+        self.assertIn("`tapglass_app`", rows[-1])
+
+    def test_B5_the_version_and_changelog_name_the_new_tool(self):
+        plugin = read("plugin.yaml")
+        self.assertIn("\nversion: 0.3.0\n", plugin)
+        self.assertIn("tapglass_app", re.search(r"^description: (.*)$", plugin, re.M).group(1))
+        changelog = read("CHANGELOG.md")
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (unreleased)")
+        for heading in ("\n## 0.2.0 (2026-12-12)\n", "\n## 0.1.0 (unreleased)\n"):
+            self.assertIn(heading, changelog)
+        entry = section(changelog, "0.3.0 (unreleased)")
+        bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
+        for words in ("`tapglass_app`", "not removed", "funnel"):
+            with self.subTest(words):
+                self.assertIn(words, bullets.replace("Funnel", "funnel"))
 
 
 if __name__ == "__main__":

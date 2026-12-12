@@ -34,10 +34,10 @@ def rows(text):
 
 class SetupDocs(unittest.TestCase):
     def test_C28_version_changelog_and_readme(self):
-        self.assertIn("\nversion: 0.2.0\n", read("plugin.yaml"))
+        self.assertIn("\nversion: 0.3.0\n", read("plugin.yaml"))
         changelog = read("CHANGELOG.md")
         first = re.search(r"^## .*$", changelog, re.M).group(0)
-        self.assertEqual(first, "## 0.2.0 (2026-12-12)")
+        self.assertEqual(first, "## 0.3.0 (unreleased)")
         self.assertIn("\n## 0.1.0 (unreleased)\n", changelog)
         entry = changelog.split("## 0.2.0 (2026-12-12)", 1)[1].split("\n## ", 1)[0]
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M))).lower()

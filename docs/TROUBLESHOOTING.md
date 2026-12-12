@@ -32,4 +32,6 @@ send `/tapglass setup` after fixing a row.
 | `{"error":"identity"}` instead of the page | the device's Tailscale login is not exactly `ts_login` |
 | `Not allowed.` | you are not the user in `allow`, or `allow` is missing (`agent.log` says `tapglass: config allow`) |
 | `Open this from the Telegram button` | the address was opened in a browser |
-| the agent does not use the tool | ask it to use `tapglass_page` |
+| `No button: port 8787 is the Tapglass viewer` | that port is the viewer itself: give the tool your app's port |
+| `No button: Tapglass is off` | send `/tapglass on` first |
+| the agent does not use the tool | ask it to use `tapglass_page` or `tapglass_app` |

@@ -8,6 +8,8 @@ page in a Telegram Mini App, served by your own machine over your Tailscale
 network.
 
 - Only the one Telegram user you configure can open a page.
+- `tapglass_app` sends a lasting button for your own web app on the same
+  link, private to your tailnet.
 - Nothing is public: the viewer listens on `127.0.0.1` only. Tailscale Serve
   makes it reachable to your tailnet. Funnel is refused.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.

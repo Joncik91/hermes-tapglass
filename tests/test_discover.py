@@ -184,6 +184,29 @@ class ServeVariants(unittest.TestCase):
         self.assertTrue(T.parse_serve(raw(inner), HOST, P).funnel)
         self.assertFalse(T.parse_serve(raw(serve_map(8443)), HOST, P).funnel)
 
+    def test_B1_funnel_on_any_mapping_that_reaches_the_port(self):
+        twice = serve_map(443, 8443, funnel=(8443,))
+        path = serve_map(443)
+        path["TCP"]["10000"] = {"HTTPS": True}
+        path["Web"]["%s:10000" % HOST] = {"Handlers": {"/x": {"Proxy": "http://127.0.0.1:%d" % P}}}
+        path["AllowFunnel"] = {"%s:10000" % HOST: True}
+        front = serve_map(443)
+        front["Foreground"] = {"s1": {"Web": serve_map(8443)["Web"],
+                                      "AllowFunnel": {"%s:8443" % HOST: True}}}
+        other = serve_map(443)
+        other["TCP"]["8443"] = {"HTTPS": True}
+        other["Web"]["%s:8443" % HOST] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:%d" % (P + 1)}}}
+        other["AllowFunnel"] = {"%s:8443" % HOST: True}
+        below = serve_map(443)
+        below["TCP"]["10000"] = {"HTTPS": True}
+        below["Web"]["%s:10000" % HOST] = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:%d/sub" % P}}}
+        below["AllowFunnel"] = {"%s:10000" % HOST: True}
+        for label, config, want in (("two roots", twice, True), ("path", path, True), ("path below", below, True),
+                                    ("foreground", front, True), ("another port", other, False)):
+            with self.subTest(label):
+                sv = T.parse_serve(raw(config), HOST, P)
+                self.assertEqual((sv.mapped, sv.https_port, sv.funnel), (True, 443, want))
+
 
 class UsedPorts(unittest.TestCase):
     def used(self, d):
@@ -285,7 +308,45 @@ def oracle(cfg):
     return True, (443 if 443 in mapped else min(mapped)), used
 
 
+def funnel_reference(cfg):
+    """The spec's rule: some Web key with a handler that targets the port has Funnel allowed in some block."""
+    blocks = [cfg]
+    if is_dict(cfg.get("Foreground")):
+        blocks += [b for b in cfg["Foreground"].values() if is_dict(b)]
+
+    def targets(proxy):
+        if not isinstance(proxy, str):
+            return False
+        value = proxy.rstrip("/")
+        return any(value == f % P or value.startswith(f % P + "/") for f in FORMS)
+
+    reaching = set()
+    for block in blocks:
+        web = block.get("Web")
+        for key, entry in (web.items() if is_dict(web) else ()):
+            handlers = entry.get("Handlers") if is_dict(entry) else None
+            for handler in (handlers.values() if is_dict(handlers) else ()):
+                if is_dict(handler) and targets(handler.get("Proxy")):
+                    reaching.add(key)
+    return any(is_dict(b.get("AllowFunnel")) and b["AllowFunnel"].get(key) is True
+               for b in blocks for key in reaching)
+
+
 class GeneratedServeConfigs(unittest.TestCase):
+    def test_B2_generated_funnel_answers_follow_the_reference_rule(self):
+        rnd = random.Random(20261213)
+        seen = {True: 0, False: 0}
+        for i in range(5000):
+            cfg = gen_config(rnd)
+            sv = T.parse_serve(json.dumps(cfg).encode(), HOST, P)
+            mapped, port, used = oracle(cfg)
+            self.assertEqual((sv.mapped, set(sv.used)), (mapped, used), (i, cfg))
+            if mapped:
+                want = funnel_reference(cfg)
+                self.assertEqual((sv.https_port, sv.funnel), (port, want), (i, cfg))
+                seen[want] += 1
+        self.assertGreaterEqual(min(seen.values()), 5, seen)
+
     def test_C4_C5_generated_configs(self):
         rnd = random.Random(20261213)
         seen_mapped = seen_unmapped = 0

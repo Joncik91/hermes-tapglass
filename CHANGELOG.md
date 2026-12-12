@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- New tool `tapglass_app`: a lasting Telegram button for a web app this
+  machine serves over Tailscale. The button is not removed when used, and
+  `/tapglass off` cannot take back one already sent; stop the app or remove
+  its share instead.
+- The Funnel check is stricter: Funnel is refused on any Serve mapping that
+  reaches the port, not only on the mapping the viewer is found on, and
+  Funnel inside a Foreground block is seen too.
+
 ## 0.2.0 (2026-12-12)
 
 - New command `/tapglass setup`: it prints the commands still needed (usually

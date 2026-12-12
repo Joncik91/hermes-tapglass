@@ -65,6 +65,34 @@ user.
 13. Folders above `<Hermes home>/tapglass` are not checked: whoever can write
     them can swap the page store.
 
+## Apps
+
+The `tapglass_app` tool sends a lasting button for a web app this machine
+serves. Know these limits:
+
+1. **Apps are not authenticated by Tapglass.** Tapglass does not check who
+   opens an app: any device your tailnet admits
+   can open `https://HOST:PORT/` in a browser, without Telegram. An app that
+   needs to know the Telegram user must check initData itself: verify its
+   Ed25519 signature with Telegram's public key, or its HMAC with the bot
+   token (core.telegram.org/bots/webapps).
+2. **An app is not sandboxed.** It is the Mini App's main page, not a frame.
+   If it loads `telegram-web-app.js` it gets initData for this bot and the
+   bridge methods. An app is trusted like the agent that started its server.
+3. That initData is valid for this bot. A service that accepts this bot's
+   initData without its own one-time token can be fooled by an app within its
+   freshness window. The viewer is not such a service: the viewer also needs
+   a launch token made by the process for a page button.
+4. Tapglass cannot take back an app button: not on `/tapglass off`, not on
+   restart. It opens the app while the app runs and Serve shares it. Stop the
+   app, or remove its share.
+5. Funnel is refused only for Serve proxies of the plain forms, with or
+   without a path. `https+insecure://`, unix sockets, TCP forwards, service
+   shares, and Funnel turned on after the button was sent are not detected.
+6. Apps are not isolated from each other or from other HTTPS services on the
+   same host name: cookies ignore ports. The viewer sets and reads no cookie,
+   so app cookies reach no Tapglass state.
+
 ## What Tapglass runs
 
 To find your setup, Tapglass runs one program, `tailscale`, with one of two
@@ -95,7 +123,8 @@ exposes a port is typed by a person.
 Linux was tested live with an Android phone on 0.1.0 and 0.2.0. iPhone has not
 been tested. macOS and Windows have not been tested live; they pass the
 automated tests only. Refusing a second person and the `/tapglass setup`
-command are covered by automated tests, not tried live.
+command are covered by automated tests, not tried live. The `tapglass_app`
+tool and its limits are covered by automated tests, not tried live.
 
 ## Privileges
 
