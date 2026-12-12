@@ -10,6 +10,7 @@
 - Set `ts_login none` to turn the login check off.
 - New setting `tailscale`: the full path to the binary, when it is not in a
   standard place.
+- A page that sets no colours is now readable: it is shown on white.
 - A Funnel address is refused: the viewer stays private to your tailnet.
 - When the local port is busy, `/tapglass setup` suggests a free port.
 - Upgrading: an install without `ts_login` now takes the login from Tailscale

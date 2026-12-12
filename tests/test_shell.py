@@ -20,6 +20,10 @@ class Shell(unittest.TestCase):
         self.assertEqual(re.findall(r"<script\b[^>]*>", html),
                          ['<script src="https://telegram.org/js/telegram-web-app.js">', '<script src="/shell.js">'])
 
+    def test_a_page_without_colours_is_readable(self):
+        # Pages default to black text, so the frame behind them is white, not the shell's dark colour.
+        self.assertRegex(read("shell.html"), r"\niframe\{[^}]*background:#fff\}")
+
     def test_I11_no_listener_and_no_html_interpretation(self):
         js = read("shell.js")
         found = re.findall(r"""addEventListener|onmessage|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b""", js)

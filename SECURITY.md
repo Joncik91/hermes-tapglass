@@ -41,9 +41,15 @@ user.
 5. While the viewer is down, another local account could take the port. New
    buttons are not sent to it, but tapping an **old** button would send that
    token and your Telegram sign-in data there, and it could show its own page.
-6. How the Telegram app enforces the sandbox and policy, including its own
-   bridge inside the frame, is **not yet verified**. `postMessage` is not
-   blocked; the surrounding page has no listener for it.
+6. Inside Telegram, a page can see the app's bridge
+   (`window.TelegramWebviewProxy`). On one Android phone (12 December 2026)
+   the sandbox checks passed and the page's requests to open a website and to
+   close the screen did nothing. In Telegram's published code, Android ignores
+   bridge messages from another origin only when Telegram's server marks the
+   launch as same-origin, and when it does so is not documented; iPhone
+   accepts them only from the main frame and has **not been tested** here.
+   This protection belongs to Telegram, not Tapglass: keep the app updated.
+   `postMessage` is not blocked; the surrounding page has no listener for it.
 7. Nobody reviews page content. A page can look like a login form. Whether a
    page can leak data by DNS prefetch is not tested.
 8. A button lost to a network error is not sent again.
