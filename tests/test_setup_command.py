@@ -52,7 +52,7 @@ class FullCtx(Ctx):
 
 
 if POSIX:
-    class Setup(AdapterBase):
+    class Harness(AdapterBase):
         def setUp(self):
             super().setUp()
             while not (self.port <= 65000 and all(bind_error("127.0.0.1", self.port + i) is None for i in range(3))):
@@ -93,6 +93,7 @@ if POSIX:
         def tree(self):
             return sorted(os.path.join(d, f) for d, _, files in os.walk(self.home) for f in files)
 
+    class Setup(Harness):
         def test_C19_unpaired_gets_the_serve_line_and_the_pairing_lines(self):
             self.start(allow=None)
             self.assertEqual(self.reply(424242),

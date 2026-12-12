@@ -24,7 +24,8 @@ _OFF = ("Page stored, but the viewer is not answering (%s), so no button was sen
 _NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
 _NONE = "No page is stored for you. Ask the agent for one."
 _UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
-_USAGE = "Usage: /tapglass [on|off|status]."
+_USAGE = "Usage: /tapglass [on|off|status|setup]."
+_STATUS_UNPAIRED = "Viewer off. Missing: allow is not set. Send /tapglass setup."
 
 _SERVE_RUN = {
     "linux": "As an administrator, run:\nsudo tailscale serve --bg --https=%d %d",
@@ -120,6 +121,8 @@ async def _viewer_reason():
         return "not configured"
     if os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
         return "viewer off"
+    if instance.setup_step:
+        return "setup needed"
     return await _probe_checked(instance)
 
 
@@ -291,7 +294,7 @@ async def _setup(uid):
 
 async def _command(raw_args, *, source=None, **_):
     """/tapglass, /tapglass on|off|status."""
-    from .tapglass import core
+    from .tapglass import core, tsdiscover
     from .viewer import adapter
 
     if not _LAUNCH:
@@ -306,6 +309,8 @@ async def _command(raw_args, *, source=None, **_):
         uid, refusal = core.check_caller(_Allow(core._int(source.user_id)), source.platform.value,
                                          source.chat_type, source.chat_id, source.user_id)
     if refusal is not None:
+        if arg == "status" and _ALLOW is None and refusal == "Not allowed.":
+            return _STATUS_UNPAIRED
         return refusal
     if arg == "":
         page_id = core.latest_page(_HOME, uid)
@@ -332,9 +337,35 @@ async def _command(raw_args, *, source=None, **_):
     if arg == "status":
         instance = adapter.latest()
         n = core.count_pages(_HOME)
-        if instance is not None and instance.listening:
-            return "Viewer on, %d pages stored." % n
-        return "Viewer off, %d pages stored." % n
+        listening = instance is not None and instance.listening
+        marked = os.path.isfile(os.path.join(_HOME, "tapglass", "off"))
+        port = instance.port if instance is not None and instance.port is not None else _PORT
+        step = None
+        effective = port
+        if not _TS_OK:
+            step = "the viewer could not start (config tailscale)"
+        else:
+            if not listening and not marked:
+                effective = _effective_port(instance, port)
+                if effective != port:
+                    step = "port %d is used by another program" % port
+                effective = port
+            if (((instance is not None and instance.origin is not None
+                  and instance._origin is None) or (not listening and not marked))):
+                try:
+                    result = await asyncio.wait_for(asyncio.to_thread(tsdiscover.discover, _TS, effective), 8)
+                except asyncio.TimeoutError:
+                    step = tsdiscover.STEP_NO_ANSWER
+                else:
+                    found = tsdiscover.STEP_FUNNEL if result.funnel else result.step
+                    early = {tsdiscover.STEP_NOT_FOUND, tsdiscover.STEP_NOT_RUNNING, tsdiscover.STEP_NO_ANSWER,
+                             tsdiscover.STEP_UNREADABLE, tsdiscover.STEP_CERTS_OFF}
+                    if found is not None and (step is None or found in early):
+                        step = found
+        if step is None:
+            return "Viewer %s, %d pages stored." % ("on" if listening else "off", n)
+        return "Viewer %s, %d pages stored.\nMissing: %s. Send /tapglass setup." % (
+            "on" if listening else "off", n, step)
     if arg == "setup":
         return await _setup(uid)
     return _USAGE
@@ -363,7 +394,7 @@ def register(ctx):
                                "properties": {"html": {"type": "string",
                                                        "description": "The complete self-contained HTML page."}},
                                "required": ["html"], "additionalProperties": False}})
-    ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status]")
+    ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status|setup]")
 
 
 async def _send_and_schedule(bot, chat_id, url, text, ttl):
