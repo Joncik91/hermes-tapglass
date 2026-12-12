@@ -6,6 +6,7 @@
   machine serves over Tailscale. The button is not removed when used, and
   `/tapglass off` cannot take back one already sent; stop the app or remove
   its share instead.
+- New command `/tapglass app PORT`: the same app button with no agent step.
 - The Funnel check is stricter: Funnel is refused on any Serve mapping that
   reaches the port, not only on the mapping the viewer is found on, and
   Funnel inside a Foreground block is seen too.

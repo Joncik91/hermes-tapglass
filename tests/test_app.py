@@ -1,5 +1,6 @@
 """The agent tool `tapglass_app`: a lasting Telegram button for a web app this machine serves over Tailscale
-(checks A1, A3-A13). Real path: the handler called as Hermes calls it (session set) against the fake `tailscale`,
+(checks A1, A3-A13), and the
+command `/tapglass app PORT` (D1-D8, called as Hermes' gateway calls it). Real path: the handler called as Hermes calls it (session set) against the fake `tailscale`,
 with the captured `tests/fixtures/tailscale` files (A13); `hermes plugins validate` runs in the CI `hermes` job."""
 import asyncio
 import contextlib
@@ -40,6 +41,11 @@ APP_NO_HTTPS = ("No button: Tailscale Serve does not point at port %d, and 443, 
 APP_FUNNEL = ("No button: Funnel is on for this address. Tapglass sends buttons only for apps private to your "
               "tailnet.")
 APP_STEP = "No button: %s. See docs/TROUBLESHOOTING.md."
+APP_USAGE = "Usage: /tapglass app PORT, the local port (1 to 65535) your app listens on."
+USAGE = "Usage: /tapglass [on|off|status|setup|app PORT]."
+ARGS_HINT = "[on|off|status|setup|app PORT]"
+SENTENCE = ("Call it as soon as the app listens, before reading code or docs: it checks everything itself and its "
+            "reply says what is missing.")
 APP_NOT_CONNECTED = "No button: Telegram is not connected yet. Ask again in a moment."
 BUTTON = "Open app on port %d"
 UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
@@ -54,13 +60,14 @@ RUN = {
 class AppCtx(Ctx):
     def __init__(self, settings):
         super().__init__(settings)
-        self.tools, self.commands = {}, {}
+        self.tools, self.commands, self.command_kwargs = {}, {}, {}
 
     def register_tool(self, name, toolset, schema, handler, **kwargs):
         self.tools[name] = dict(toolset=toolset, schema=schema, handler=handler, **kwargs)
 
     def register_command(self, name, handler, **kwargs):
         self.commands[name] = handler
+        self.command_kwargs[name] = kwargs
 
 
 if POSIX:
@@ -102,10 +109,17 @@ if POSIX:
             self.assertIn("tapglass_app", self.ctx.tools, "the tool is not registered")
             return json.loads(self.run_(self.ctx.tools["tapglass_app"]["handler"](args)))
 
-        def command(self, raw):
-            source = types.SimpleNamespace(platform=types.SimpleNamespace(value="telegram"), chat_type="dm",
-                                           chat_id="7", user_id="7")
-            return self.on_x(self.ctx.commands["tapglass"](raw, source=source, platform="telegram"))
+        def command(self, raw, user=7, chat=None, chat_type="dm", platform="telegram", source=True):
+            """The handler as the gateway calls it: all four keywords, on the gateway loop, no session env."""
+            caller = types.SimpleNamespace(platform=types.SimpleNamespace(value=platform), chat_type=chat_type,
+                                           chat_id=str(chat or user), user_id=str(user)) if source else None
+            saved = dict(session_context.SESSION)
+            session_context.SESSION.clear()
+            try:
+                return self.on_x(self.ctx.commands["tapglass"](raw, source=caller, session_id="", session_key="",
+                                                               platform=platform))
+            finally:
+                session_context.SESSION.update(saved)
 
         def buttons(self):
             """(chat, message text, button label, url) per message sent."""
@@ -338,6 +352,187 @@ if POSIX:
                              "Tapglass setup.\n1. Funnel is on for this address. See docs/TROUBLESHOOTING.md.\n"
                              "2. Then send /tapglass setup again.")
 
+        def command_sends(self, raw, port, url):
+            before = len(self.bot.sent)
+            self.assertEqual(self.command(raw), APP_OK)
+            self.assertEqual(self.buttons()[before:], [(7, BUTTON % port, BUTTON % port, url)])
+
+        def command_refused(self, raw, result, tailscale=None, **who):
+            sent, calls = len(self.bot.sent), len(self.fake.calls())
+            self.assertEqual(self.command(raw, **who), result)
+            self.assertEqual(len(self.bot.sent), sent, "a button was sent")
+            if tailscale is False:
+                self.assertEqual(len(self.fake.calls()), calls, "tailscale was run")
+
+        def test_D1_the_command_sends_the_app_button(self):
+            self.start()
+            raw = "app %d" % self.U
+            self.command_sends(raw, self.U, "https://%s/" % HOST)
+            self.serve(mapping({8443: self.U}))
+            self.command_sends(raw, self.U, "https://%s:8443/" % HOST)
+            self.on_x(self.adapter_.disconnect())
+            self.fake = Fake(self)                                   # the captured fixtures, unmodified
+            self.start()
+            self.command_sends("app 49374", 49374, "https://machine.example.ts.net:10000/")
+            tails = [c["argv"][1:] for c in self.fake.calls()]
+            self.assertTrue(tails)
+            for tail in tails:
+                self.assertIn(tail, (["status", "--json", "--peers=false"], ["serve", "status", "--json"]))
+
+        def test_D2_the_command_refuses_with_the_same_texts_as_the_tool(self):
+            self.start()
+            self.plugin._OS = "linux"
+            U, P = self.U, self.port
+            funnel_two = mapping({443: U, 8443: U})
+            funnel_two["AllowFunnel"] = {"%s:8443" % HOST: True}
+
+            def both(port, result, tailscale=None):
+                self.command_refused("app %d" % port, result, tailscale=tailscale)
+                self.assert_refused({"port": port}, result, tailscale=tailscale)
+
+            for name, config, result in (
+                    ("a", mapping({443: U + 7}), APP_SERVE % (U, RUN["linux"] % (8443, U))),
+                    ("b", mapping({443: U + 1, 8443: U + 2, 10000: U + 3}), APP_NO_HTTPS % U),
+                    ("c", serve_config(U, funnel=True), APP_FUNNEL),
+                    ("d", funnel_two, APP_FUNNEL)):
+                with self.subTest(name):
+                    self.serve(config)
+                    both(U, result)
+            self.serve(mapping({443: U}))
+            with self.subTest("e"):
+                self.fake.mode("fail")
+                both(U, APP_STEP % "Tailscale status could not be read")
+            with self.subTest("f"):
+                self.fake.mode("hang")
+                began = time.monotonic()
+                self.command_refused("app %d" % U, APP_STEP % "Tailscale did not answer")
+                self.assertLess(time.monotonic() - began, 10)
+                self.assert_refused({"port": U}, APP_STEP % "Tailscale did not answer")
+            self.fake.mode("ok")
+            with self.subTest("h"):
+                self.serve(mapping({443: P}))
+                both(P, APP_SELF % P, tailscale=False)
+            self.serve(mapping({443: U}))
+            with self.subTest("i"):
+                self.command("off")
+                both(U, APP_OFF, tailscale=False)
+                self.assertEqual(self.command("on"), "Viewer on.")
+                self.command_sends("app %d" % U, U, "https://%s/" % HOST)
+                self.assert_sent({"port": U}, "https://%s/" % HOST)
+            with self.subTest("j"):
+                send = self.bot.send_message
+
+                async def raising(chat_id, text, reply_markup=None):
+                    raise RuntimeError(reply_markup.args[0][0][0].kwargs["web_app"].kwargs["url"])
+
+                self.bot.send_message = raising
+                both(U, UNKNOWN % "RuntimeError")
+                self.bot.send_message = send
+            with self.subTest("k"):
+                bound, self.plugin._bound = self.plugin._bound, None
+                both(U, APP_NOT_CONNECTED)
+                self.plugin._bound = bound
+            with self.subTest("g"):
+                self.on_x(self.adapter_.disconnect())
+                self.start(connect=False, tailscale="relative/path")
+                both(U, APP_STEP % "config tailscale", tailscale=False)
+
+        def test_D3_the_checks_and_the_send_exist_once(self):
+            text = read("__init__.py")
+            names = dict.fromkeys(("_APP_OK", "_APP_SELF", "_APP_OFF", "_APP_SERVE", "_APP_NO_HTTPS",
+                                   "_APP_FUNNEL", "_APP_NOT_CONNECTED", "_APP_BUTTON", "_APP_ARGS", "_APP_USAGE"), 2)
+            names["_APP_STEP"] = 4
+            found = {name: len(re.findall(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % name, text)) for name in names}
+            self.assertEqual(found, names)
+            self.assertEqual((text.count("tsdiscover.discover,"), text.count("core.check_caller(")), (3, 4))
+
+        def test_D4_only_one_plain_port_is_accepted(self):
+            self.start()
+            self.plugin._OS = "linux"
+            U, P = self.U, self.port
+            wide = "".join(chr(0xFF10 + int(d)) for d in "3000")
+            bad = ["app", "app ", "app abc", "app 0", "app 65536", "app -1", "app +3000", "app 3000.0", "app 0x10",
+                   "app 1e3", "app 999999", "app 3000 4000", "app https://example.org", "app %s:3000" % HOST,
+                   "app " + wide, "app " + "9" * 5000]
+            for raw in bad:
+                with self.subTest(raw=raw[:40]):
+                    self.command_refused(raw, APP_USAGE, tailscale=False)
+            self.command_refused("app3000", USAGE, tailscale=False)
+            for raw in ("app 0%d" % U, "app\t%d " % U):
+                with self.subTest(raw=raw):
+                    self.command_sends(raw, U, "https://%s/" % HOST)
+            rng = random.Random(20261214)
+
+            def token():
+                pick = rng.random()
+                n = U if pick < 0.1 else P if pick < 0.2 else rng.randint(-5, 70000)
+                return rng.choice([
+                    lambda: str(n), lambda: "0" * rng.randint(1, 2) + str(n),
+                    lambda: rng.choice("+-") + str(n), lambda: "%d.0" % n,
+                    lambda: "".join(chr(0xFF10 + int(c)) if c.isdigit() else c for c in str(n)),
+                    lambda: "0x%x" % n, lambda: "https://example.org", lambda: "host:%d" % n,
+                    lambda: "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(1, 8)))])()
+
+            def gap():
+                return "".join(rng.choice(" \t\n") for _ in range(rng.randint(1, 2)))
+
+            seen = set()
+            for number in range(300):
+                raw = "app" + gap() + gap().join(token() for _ in range(rng.randint(0, 3)))
+                tokens = raw.split()[1:]
+                valid = len(tokens) == 1 and re.fullmatch(r"[0-9]{1,5}", tokens[0]) is not None \
+                    and 1 <= int(tokens[0]) <= 65535
+                n = int(tokens[0]) if valid else None
+                with self.subTest(number=number, raw=raw):
+                    if not valid:
+                        seen.add("usage")
+                        self.command_refused(raw, APP_USAGE, tailscale=False)
+                    elif n == P:
+                        seen.add("self")
+                        self.command_refused(raw, APP_SELF % P, tailscale=False)
+                    elif n == U:
+                        seen.add("sent")
+                        self.command_sends(raw, U, "https://%s/" % HOST)
+                    else:
+                        seen.add("serve")
+                        self.command_refused(raw, APP_SERVE % (n, RUN["linux"] % (8443, n)))
+            self.assertEqual(seen, {"usage", "self", "sent", "serve"})
+
+        def test_D5_the_command_takes_the_same_callers_as_setup_refuses(self):
+            self.start()
+            raw = "app %d" % self.U
+            self.assertEqual(self.command(raw), APP_OK)             # guard: user 7 in private
+            private = "Tapglass launch works only in a private chat."
+            telegram = "Tapglass launch works only from a Telegram private chat."
+            for who, result in ((dict(user=8), "Not allowed."),
+                                (dict(user=7, chat=-100, chat_type="group"), private),
+                                (dict(user=7, platform="discord"), telegram),
+                                (dict(source=False), "Not allowed.")):
+                with self.subTest(who=who):
+                    self.command_refused(raw, result, tailscale=False, **who)
+            self.on_x(self.adapter_.disconnect())
+            self.start(allow=None, connect=False)
+            self.command_refused(raw, "Not allowed.", tailscale=False, user=424242)
+            self.addCleanup(setattr, hermes_constants, "ROUTING_HOME", None)
+            hermes_constants.ROUTING_HOME = os.path.join(self.tmp, "main")
+            self.start(connect=False)
+            self.command_refused(raw, PROFILE, tailscale=False)
+
+        def test_D6_the_usage_line_and_hint_name_app(self):
+            self.start(connect=False)
+            self.assertEqual(self.command("bogus"), USAGE)
+            self.assertEqual(self.ctx.command_kwargs["tapglass"]["args_hint"], ARGS_HINT)
+
+        def test_D7_the_tool_description_says_to_call_it_first(self):
+            self.start(connect=False)
+            schema = self.ctx.tools["tapglass_app"]["schema"]
+            for phrase in (SENTENCE, "never a URL or host", "The button stays in the chat."):
+                with self.subTest(phrase=phrase):
+                    self.assertIn(phrase, schema["description"])
+            self.assertEqual(schema["parameters"],
+                             {"type": "object", "additionalProperties": False, "required": ["port"],
+                              "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}}})
+
     for _name in [n for n in dir(L) if n.startswith("test_L")]:      # inherit the fixture, not the L tests
         setattr(App, _name, None)
 del L
@@ -394,6 +589,20 @@ class AppDocs(unittest.TestCase):
         for words in ("`tapglass_app`", "not removed", "funnel"):
             with self.subTest(words):
                 self.assertIn(words, bullets.replace("Funnel", "funnel"))
+
+    def test_D8_the_docs_and_changelog_name_the_command(self):
+        usage = read("docs/USAGE.md")
+        firsts = [line.split("|")[1].strip() for line in usage.splitlines() if line.startswith("|")]
+        self.assertIn("`/tapglass app PORT`", firsts)
+        apps = flat(section(usage, "Apps"))
+        for phrase in ("`/tapglass app 3000`", "same checks"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, apps)
+        changelog = read("CHANGELOG.md")
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (unreleased)")
+        entry = section(changelog, "0.3.0 (unreleased)")
+        bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
+        self.assertIn("`/tapglass app PORT`", bullets)
 
 
 if __name__ == "__main__":

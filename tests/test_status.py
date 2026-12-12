@@ -20,7 +20,7 @@ from gateway import session_context  # noqa: E402
 
 UNPAIRED = "Viewer off. Missing: allow is not set. Send /tapglass setup."
 OFF = "Page stored, but the viewer is not answering (%s), so no button was sent. Send /tapglass on, or see the README."
-USAGE = "Usage: /tapglass [on|off|status|setup]."
+USAGE = "Usage: /tapglass [on|off|status|setup|app PORT]."
 NOT_MAPPED = "Tailscale Serve does not point at port %d"
 
 
