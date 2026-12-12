@@ -13,8 +13,9 @@ network.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.
 - No bot token is read: sign-ins are checked with Telegram's public key.
 
-**Status:** early release (0.2.0). Tested on Linux with a real phone. macOS
-and Windows pass the automated tests in CI and are not yet tested live.
+**Status:** early release (0.2.0). Tested on Linux with an Android phone.
+iPhone is not tested. macOS and Windows pass the automated tests in CI and are
+not yet tested live.
 
 **Read [SECURITY.md](SECURITY.md) first.** The viewer runs inside the Hermes
 gateway, as the Hermes user. A tricked agent, or anyone who exploits a flaw in

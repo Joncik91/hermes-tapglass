@@ -92,9 +92,10 @@ exposes a port is typed by a person.
 
 ## Tested
 
-Linux was tested live with a real phone on 0.1.0. macOS and Windows have not
-been tested live; they pass the automated tests only. The `/tapglass setup`
-command is covered by automated tests only.
+Linux was tested live with an Android phone on 0.1.0 and 0.2.0. iPhone has not
+been tested. macOS and Windows have not been tested live; they pass the
+automated tests only. Refusing a second person and the `/tapglass setup`
+command are covered by automated tests, not tried live.
 
 ## Privileges
 
