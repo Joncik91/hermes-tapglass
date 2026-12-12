@@ -134,6 +134,11 @@ if POSIX:
                              status("off", 0, "the viewer could not start (config tailscale)"))
             self.assertEqual(self.fake.calls(), [])
 
+        def test_U8_an_invalid_port_setting_runs_nothing(self):
+            self.start(port="eighty")
+            self.assertEqual(self.status(), status("off", 0, "the viewer could not start (config port)"))
+            self.assertEqual(self.fake.calls(), [])
+
         def test_C24_switched_off_and_not_listening_runs_no_discovery(self):
             self.start()
             self.marker()

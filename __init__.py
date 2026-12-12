@@ -48,6 +48,7 @@ _HOME = None     # the Hermes home path, captured once at register()
 _ALLOW = None    # the single allowed Telegram user id, captured once at register()
 _TS = None       # the tailscale setting, captured once at register()
 _TS_OK = True    # whether the tailscale setting is valid, captured once at register()
+_PORT_OK = True  # whether the port setting, when set, is valid, captured once at register()
 _PORT = 8787     # the local port setting, captured once at register()
 
 
@@ -196,14 +197,14 @@ def _blocked(step):
 
 
 def _port_setting(value):
-    """The local port as the adapter validates it, else the adapter's default."""
+    """The local port as the adapter validates it: 8787 when unset, None when set but invalid."""
     if value is None:
         return 8787
     is_int = isinstance(value, int) and not isinstance(value, bool)
     if (is_int or (isinstance(value, str) and value.isascii() and value.isdecimal())) \
             and 1024 <= int(value) <= 65535:
         return int(value)
-    return 8787
+    return None
 
 
 def _effective_port(adapter, port):
@@ -235,6 +236,8 @@ async def _setup(uid):
     instance = adapter.latest()
     if not _TS_OK:
         return head + "\n" + _blocked("the viewer could not start (config tailscale)")
+    if not _PORT_OK:
+        return head + "\n" + _blocked("the viewer could not start (config port)")
     port = instance.port if instance is not None and instance.port is not None else _PORT
     effective = _effective_port(instance, port)
     if effective is None:
@@ -344,6 +347,8 @@ async def _command(raw_args, *, source=None, **_):
         effective = port
         if not _TS_OK:
             step = "the viewer could not start (config tailscale)"
+        elif not _PORT_OK:
+            step = "the viewer could not start (config port)"
         else:
             if not listening and not marked:
                 effective = _effective_port(instance, port)
@@ -375,13 +380,14 @@ def register(ctx):
     """Register everything on the main thread; the tool and command read only what is captured here."""
     from .viewer import adapter
 
-    global _LAUNCH, _HOME, _ALLOW, _TS, _TS_OK, _PORT
+    global _LAUNCH, _HOME, _ALLOW, _TS, _TS_OK, _PORT, _PORT_OK
     adapter.register(ctx)
     _LAUNCH = adapter.launch_flag()
     _HOME = adapter.hermes_home()
     _TS = ctx.get_config("tailscale")
     _TS_OK = adapter.valid_tailscale(_TS)
     _PORT = _port_setting(ctx.get_config("port"))
+    _PORT_OK = _PORT is not None
     _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
     ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"])
     ctx.register_tool(

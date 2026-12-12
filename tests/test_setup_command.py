@@ -155,6 +155,18 @@ if POSIX:
             self.assertEqual(self.fake.calls(), [])
             self.assertIsNone(bind_error("127.0.0.1", self.port))
 
+        def test_U8_an_invalid_port_setting_is_named_and_nothing_runs(self):
+            put(self.fake, "serve.json", serve_config(8787))
+            for bad in (80, 70000, "eighty", "", True):
+                with self.subTest(bad=bad):
+                    self.start(port=bad)
+                    self.assertEqual(self.reply(), blocked("the viewer could not start (config port)"))
+            self.start(port="eighty", allow=None)
+            self.assertEqual(self.reply(424242),
+                             "Tapglass setup. Your Telegram id is 424242.\n1. the viewer could not start "
+                             "(config port). See docs/TROUBLESHOOTING.md.\n2. " + AGAIN)
+            self.assertEqual(self.fake.calls(), [])
+
         def test_C21_the_off_marker_is_respected(self):
             put(self.fake, "serve.json", serve_config(self.port))
             adapter = self.start()
