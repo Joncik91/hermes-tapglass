@@ -12,6 +12,9 @@ network.
   makes it reachable to your tailnet. Funnel is refused.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.
 - No bot token is read: sign-ins are checked with Telegram's public key.
+- It runs `tailscale status` and `serve status` to find your address, sends
+  the button through your bot, and the page on your phone loads Telegram's
+  script from telegram.org.
 
 **Status:** early release (0.2.0). Tested on Linux with an Android phone.
 iPhone is not tested. macOS and Windows pass the automated tests in CI and are

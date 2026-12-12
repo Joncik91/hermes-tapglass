@@ -8,6 +8,6 @@ api_version: 1
 requires_hermes: ">=0.22.5"
 tags: [gateway, telegram]
 python_dependencies:
-  - cryptography
+  - "cryptography>=42,<60"
 provides_tools:
   - tapglass_page

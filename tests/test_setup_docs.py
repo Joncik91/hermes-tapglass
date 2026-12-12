@@ -52,6 +52,13 @@ class SetupDocs(unittest.TestCase):
         self.assertEqual(sh_blocks(section(read("docs/INSTALL.md"), "Install"))[0], INSTALL_LINES)
         self.assertIn("then send `/tapglass setup` to your bot", flat(quick).lower())
 
+    def test_catalog_dependency_is_bounded_and_readme_says_what_runs(self):
+        self.assertIn('\n  - "cryptography>=42,<60"\n', read("plugin.yaml"))
+        readme = flat(read("README.md"))
+        for words in ("`tailscale status`", "`serve status`", "your bot", "telegram.org"):
+            with self.subTest(words):
+                self.assertIn(words, readme)
+
     def test_C29_install_page(self):
         page = read("docs/INSTALL.md")
         self.assertEqual(re.findall(r"^## (.*)$", page, re.M),
