@@ -6,7 +6,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-INSTALL_LINES = "hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable\nhermes gateway restart"
+INSTALL_LINES = "hermes plugins install Joncik91/hermes-tapglass --yes-deps --enable\nhermes gateway restart"
 
 
 def read(path):

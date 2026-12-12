@@ -26,7 +26,7 @@ You need Hermes 0.22.5 or newer with Telegram working, and Tailscale on this
 machine and on your phone.
 
 ```sh
-hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable
+hermes plugins install Joncik91/hermes-tapglass --yes-deps --enable
 hermes gateway restart
 ```
 

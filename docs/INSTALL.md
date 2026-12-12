@@ -14,15 +14,16 @@ and no secret of its own.
 
 ## Install
 
-Pick the commit you want to run, then:
+To get the latest version:
 
 ```sh
-hermes plugins install OWNER/tapglass --ref SHA --yes-deps --enable
+hermes plugins install Joncik91/hermes-tapglass --yes-deps --enable
 hermes gateway restart
 ```
 
-`SHA` is the full 40-character commit id. `--yes-deps` accepts the one Python
-dependency, `cryptography`.
+`--yes-deps` accepts the one Python dependency, `cryptography`. To stay on one
+reviewed version instead, add `--ref` with its full 40-character commit id; the
+release notes give that line.
 
 ## Configure
 

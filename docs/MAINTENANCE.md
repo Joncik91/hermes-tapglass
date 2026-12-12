@@ -4,10 +4,17 @@ Back to the [README](../README.md).
 
 ## Update
 
+An unpinned install gets the latest version with:
+
+```sh
+hermes plugins update tapglass
+hermes gateway restart
+```
+
 An install pinned to a commit moves only when you say so:
 
 ```sh
-hermes plugins install OWNER/tapglass --ref NEW_SHA --force --yes-deps --enable
+hermes plugins install Joncik91/hermes-tapglass --ref NEW_SHA --force --yes-deps --enable
 hermes gateway restart
 ```
 
