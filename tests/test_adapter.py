@@ -30,11 +30,14 @@ _names = itertools.count()
 
 def load_plugin():
     """A fresh copy of the plugin package, so module state never carries over."""
-    name = "tapglass_plugin_%d" % next(_names)
+    # unique also when this file is imported twice (as tests.test_adapter and as test_adapter)
+    name = "tapglass_plugin_%s_%d" % (__name__.replace(".", "_"), next(_names))
     spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "__init__.py"), submodule_search_locations=[ROOT])
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
+    # no test may find a real tailscale on this machine
+    importlib.import_module(name + ".tapglass.tsdiscover").CANDIDATES = {}
     return module
 
 
