@@ -1,8 +1,10 @@
 """The agent tool `tapglass_app`: a lasting Telegram button for a web app this machine serves over Tailscale
 (checks A1, A3-A13), and the
-command `/tapglass app PORT` (D1-D8, called as Hermes' gateway calls it). Real path: the handler called as Hermes calls it (session set) against the fake `tailscale`,
+command `/tapglass app PORT` (D1-D8, called as Hermes' gateway calls it)
+and `/tapglass app` with no port (E1-E9, E11; E10 is in test_discover). Real path: the handler called as Hermes calls it (session set) against the fake `tailscale`,
 with the captured `tests/fixtures/tailscale` files (A13); `hermes plugins validate` runs in the CI `hermes` job."""
 import asyncio
+import collections
 import contextlib
 import io
 import json
@@ -15,6 +17,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -50,6 +53,12 @@ APP_NOT_CONNECTED = "No button: Telegram is not connected yet. Ask again in a mo
 BUTTON = "Open app on port %d"
 UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
 PROFILE = "Tapglass runs only in this gateway's main profile."
+APP_NONE = ("No button: Tailscale Serve shares no app on this machine. Only a local port shared at / counts, never "
+            "the Tapglass viewer. To see what one port needs, send /tapglass app PORT.")
+APP_LINE = "Port %d: %s"
+APP_MORE = "No button for ports %s: at most 5 at a time. Send /tapglass app PORT for each."
+READS = (["status", "--json", "--peers=false"], ["serve", "status", "--json"])
+Listed = collections.namedtuple("Listed", "ports step")
 RUN = {
     "linux": "As an administrator (root), run:\ntailscale serve --bg --https=%d %d",
     "darwin": "Run (as an administrator if it is refused):\ntailscale serve --bg --https=%d %d",
@@ -437,21 +446,25 @@ if POSIX:
                 self.start(connect=False, tailscale="relative/path")
                 both(U, APP_STEP % "config tailscale", tailscale=False)
 
-        def test_D3_the_checks_and_the_send_exist_once(self):
+        def test_D3_E9_the_checks_and_the_send_exist_once(self):
             text = read("__init__.py")
             names = dict.fromkeys(("_APP_OK", "_APP_SELF", "_APP_OFF", "_APP_SERVE", "_APP_NO_HTTPS",
-                                   "_APP_FUNNEL", "_APP_NOT_CONNECTED", "_APP_BUTTON", "_APP_ARGS", "_APP_USAGE"), 2)
-            names["_APP_STEP"] = 4
+                                   "_APP_FUNNEL", "_APP_NOT_CONNECTED", "_APP_BUTTON", "_APP_ARGS", "_APP_USAGE",
+                                   "_APP_NONE", "_APP_LINE", "_APP_MORE"), 2)
+            names["_APP_OFF"] = 3
+            names["_APP_STEP"] = 7
             found = {name: len(re.findall(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % name, text)) for name in names}
             self.assertEqual(found, names)
             self.assertEqual((text.count("tsdiscover.discover,"), text.count("core.check_caller(")), (3, 4))
+            self.assertEqual([text.count(part) for part in ("_app_button(", "send_button(", "tsdiscover.served,")],
+                             [4, 3, 1])
 
         def test_D4_only_one_plain_port_is_accepted(self):
             self.start()
             self.plugin._OS = "linux"
             U, P = self.U, self.port
             wide = "".join(chr(0xFF10 + int(d)) for d in "3000")
-            bad = ["app", "app ", "app abc", "app 0", "app 65536", "app -1", "app +3000", "app 3000.0", "app 0x10",
+            bad = ["app abc", "app 0", "app 65536", "app -1", "app +3000", "app 3000.0", "app 0x10",
                    "app 1e3", "app 999999", "app 3000 4000", "app https://example.org", "app %s:3000" % HOST,
                    "app " + wide, "app " + "9" * 5000]
             for raw in bad:
@@ -484,7 +497,10 @@ if POSIX:
                     and 1 <= int(tokens[0]) <= 65535
                 n = int(tokens[0]) if valid else None
                 with self.subTest(number=number, raw=raw):
-                    if not valid:
+                    if not tokens:                                   # no port: the list, here one app
+                        seen.add("listed")
+                        self.command_sends(raw, U, "https://%s/" % HOST)
+                    elif not valid:
                         seen.add("usage")
                         self.command_refused(raw, APP_USAGE, tailscale=False)
                     elif n == P:
@@ -496,7 +512,7 @@ if POSIX:
                     else:
                         seen.add("serve")
                         self.command_refused(raw, APP_SERVE % (n, RUN["linux"] % (8443, n)))
-            self.assertEqual(seen, {"usage", "self", "sent", "serve"})
+            self.assertEqual(seen, {"listed", "usage", "self", "sent", "serve"})
 
         def test_D5_the_command_takes_the_same_callers_as_setup_refuses(self):
             self.start()
@@ -532,6 +548,180 @@ if POSIX:
             self.assertEqual(schema["parameters"],
                              {"type": "object", "additionalProperties": False, "required": ["port"],
                               "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}}})
+
+        def listed(self, raw, reply, sent, calls=None, **who):
+            """Send `raw`; the reply, the (local port, URL) buttons in order, and the Tailscale reads."""
+            before, ran = len(self.bot.sent), len(self.fake.calls())
+            self.assertEqual(self.command(raw, **who), reply)
+            self.assertEqual(self.buttons()[before:], [(7, BUTTON % p, BUTTON % p, url) for p, url in sent])
+            tails = [c["argv"][1:] for c in self.fake.calls()[ran:]]
+            for tail in tails:
+                self.assertIn(tail, READS)
+            if calls is not None:
+                self.assertEqual(len(tails), calls)
+
+        def url(self, https=443):
+            return "https://%s%s/" % (HOST, "" if https == 443 else ":%d" % https)
+
+        def test_E1_one_app_gets_its_button_with_no_port(self):
+            self.start()
+            U = self.U
+            for raw in ("app", "app ", "app\t"):
+                with self.subTest(raw=raw):
+                    self.listed(raw, APP_OK, [(U, self.url())], calls=4)
+            self.serve(mapping({443: U, 8443: U}))
+            self.listed("app", APP_OK, [(U, self.url())], calls=4)
+            self.assertEqual(len(self.bot.sent), 4, "one button per command")
+
+        def test_E2_several_apps_come_lowest_port_first(self):
+            self.start()
+            U = self.U
+            self.assertNotIn(self.port, (U, U + 1, U + 2))
+            self.serve(mapping({10000: U, 443: U + 2, 8443: U + 1}))
+            reply = "\n".join(APP_LINE % (p, APP_OK) for p in (U, U + 1, U + 2))
+            self.listed("app", reply, [(U, self.url(10000)), (U + 1, self.url(8443)), (U + 2, self.url())], calls=8)
+            self.on_x(self.adapter_.disconnect())
+            self.fake = Fake(self)                                   # the captured fixtures, unmodified
+            self.start()
+            self.assertNotIn(self.port, (8795, 49374))
+            reply = APP_LINE % (8795, APP_OK) + "\n" + APP_LINE % (49374, APP_OK)
+            self.listed("app", reply, [(8795, "https://machine.example.ts.net:8443/"),
+                                       (49374, "https://machine.example.ts.net:10000/")])
+
+        def test_E3_what_is_not_an_app_is_not_listed(self):
+            self.start()
+            U = self.U
+            key = "%s:443" % HOST
+
+            def proxy(value):
+                config = mapping({443: U})
+                config["Web"][key]["Handlers"] = {"/": {"Proxy": value}}
+                return config
+
+            def handlers(value):
+                config = mapping({443: U})
+                config["Web"][key]["Handlers"] = value
+                return config
+
+            other = mapping({443: U})
+            other["Web"] = {"other.example.org:443": other["Web"][key]}
+            plain = mapping({443: U})
+            plain["TCP"] = {"443": {}}
+            configs = {"empty": {}, "viewer": mapping({443: self.port}),
+                       "path": handlers({"/x": {"Proxy": "http://127.0.0.1:%d" % U}}),
+                       "insecure": proxy("https+insecure://127.0.0.1:%d" % U),
+                       "lan": proxy("http://192.168.1.5:%d" % U), "v6": proxy("http://[::1]:%d" % U),
+                       "text": handlers({"/": {"Text": "hi"}}), "files": handlers({"/": {"Path": "/srv/www"}}),
+                       "foreground": {"Foreground": {"abc": mapping({8443: U})}},
+                       "tcp": {"TCP": {"2222": {"TCPForward": "127.0.0.1:22"}}},
+                       "other host": other, "not https": plain}
+            for name, config in configs.items():
+                with self.subTest(name):
+                    self.serve(config)
+                    self.listed("app", APP_NONE, [], calls=2)
+            self.assertEqual(self.bot.sent, [], "a button was sent")
+
+        def test_E4_the_viewer_is_left_out(self):
+            self.start()
+            self.serve(mapping({443: self.port, 8443: self.U}))
+            self.listed("app", APP_OK, [(self.U, self.url(8443))], calls=4)
+            self.assertEqual([b[2] for b in self.buttons()], [BUTTON % self.U])
+
+        def test_E5_every_listed_port_passes_the_port_checks(self):
+            self.start()
+            self.plugin._OS = "linux"
+            U = self.U
+            self.assertNotIn(self.port, (U, U + 1, U + 9))
+            funnel = mapping({443: U, 8443: U + 1})
+            funnel["AllowFunnel"] = {"%s:8443" % HOST: True}
+            self.serve(funnel)
+            self.listed("app", APP_LINE % (U, APP_OK) + "\n" + APP_LINE % (U + 1, APP_FUNNEL), [(U, self.url())])
+            self.serve(serve_config(U, funnel=True))
+            self.listed("app", APP_FUNNEL, [])
+            self.serve(mapping({443: U}))
+            with mock.patch.object(self.plugin.tsdiscover, "served", lambda setting: Listed([U, U + 9], None),
+                                   create=True):
+                gone = APP_SERVE % (U + 9, RUN["linux"] % (8443, U + 9))
+                self.listed("app", APP_LINE % (U, APP_OK) + "\n" + APP_LINE % (U + 9, gone), [(U, self.url())])
+            self.serve(mapping({443: U, 8443: U + 1}))
+            send = self.bot.send_message
+
+            async def raising(chat_id, text, reply_markup=None):
+                raise RuntimeError(reply_markup.args[0][0][0].kwargs["web_app"].kwargs["url"])
+
+            self.bot.send_message = raising
+            lost = UNKNOWN % "RuntimeError"
+            self.listed("app", APP_LINE % (U, lost) + "\n" + APP_LINE % (U + 1, lost), [])
+            self.bot.send_message = send
+            bound, self.plugin._bound = self.plugin._bound, None
+            self.listed("app", APP_LINE % (U, APP_NOT_CONNECTED) + "\n" + APP_LINE % (U + 1, APP_NOT_CONNECTED), [])
+            self.plugin._bound = bound
+
+        def test_E6_at_most_five_buttons(self):
+            self.start()
+            P = self.port
+            self.assertTrue(10 < P < 65000)
+            ports = [p for p in range(20001, 20020) if p != P][:7]
+            https = [443, 8443, 10000, 4431, 4432, 4433, 4434]
+            order = [2, 5, 0, 3, 1, 6, 4]                             # shuffled: neither order follows the other
+
+            def check(local, extra=None):
+                shares = {https[i]: local[i] for i in order if i < len(local)}
+                if extra is not None:
+                    shares[4435] = extra
+                self.serve(mapping(shares))
+                first = local[:5]
+                reply = "\n".join(APP_LINE % (p, APP_OK) for p in first)
+                if local[5:]:
+                    reply += "\n" + APP_MORE % ", ".join(str(p) for p in local[5:])
+                self.listed("app", reply, [(p, self.url(https[local.index(p)])) for p in first], calls=12)
+
+            with self.subTest("seven"):
+                check(ports)
+            with self.subTest("five"):
+                check(ports[:5])
+            with self.subTest("six and the viewer"):
+                check([P - 2, P - 1, P + 1, P + 2, P + 3, P + 4], extra=P)
+
+        def test_E7_off_and_tailscale_problems_send_nothing(self):
+            self.start()
+            U = self.U
+            self.command("off")
+            self.listed("app", APP_OFF, [], calls=0)
+            self.assertEqual(self.command("on"), "Viewer on.")
+            self.listed("app", APP_OK, [(U, self.url())])
+            for mode, step in (("fail", "Tailscale status could not be read"), ("hang", "Tailscale did not answer"),
+                               ("garbage", "Tailscale status could not be read")):
+                with self.subTest(mode=mode):
+                    self.fake.mode(mode)
+                    began = time.monotonic()
+                    self.listed("app", APP_STEP % step, [])
+                    self.assertLess(time.monotonic() - began, 10)
+            self.fake.mode("ok")
+            put(self.fake, "status.json", {"BackendState": "Stopped", "Self": {}})
+            self.listed("app", APP_STEP % "Tailscale is not running", [])
+            self.on_x(self.adapter_.disconnect())
+            self.start(connect=False, tailscale="relative/path")
+            self.listed("app", APP_STEP % "config tailscale", [], calls=0)
+
+        def test_E8_the_list_takes_the_same_callers(self):
+            self.start()
+            self.assertEqual(self.command("app"), APP_OK)            # guard: user 7 in private
+            for who, result in ((dict(user=8), "Not allowed."),
+                                (dict(user=7, chat=-100, chat_type="group"),
+                                 "Tapglass launch works only in a private chat."),
+                                (dict(user=7, platform="discord"),
+                                 "Tapglass launch works only from a Telegram private chat."),
+                                (dict(source=False), "Not allowed.")):
+                with self.subTest(who=who):
+                    self.listed("app", result, [], calls=0, **who)
+            self.on_x(self.adapter_.disconnect())
+            self.start(allow=None, connect=False)
+            self.listed("app", "Not allowed.", [], calls=0, user=424242)
+            self.addCleanup(setattr, hermes_constants, "ROUTING_HOME", None)
+            hermes_constants.ROUTING_HOME = os.path.join(self.tmp, "main")
+            self.start(connect=False)
+            self.listed("app", PROFILE, [], calls=0)
 
     for _name in [n for n in dir(L) if n.startswith("test_L")]:      # inherit the fixture, not the L tests
         setattr(App, _name, None)
@@ -603,6 +793,21 @@ class AppDocs(unittest.TestCase):
         entry = section(changelog, "0.3.0 (2026-12-13)")
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
         self.assertIn("`/tapglass app PORT`", bullets)
+
+    def test_E11_the_docs_and_changelog_name_the_list(self):
+        usage = read("docs/USAGE.md")
+        firsts = [line.split("|")[1].strip() for line in usage.splitlines() if line.startswith("|")]
+        self.assertIn("`/tapglass app`", firsts)
+        apps = flat(section(usage, "Apps"))
+        for phrase in ("`/tapglass app` with no port", "one button per app", "at most 5", "shares nothing new",
+                       "counts as an app"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, apps)
+        changelog = read("CHANGELOG.md")
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (2026-12-13)")
+        entry = section(changelog, "0.3.0 (2026-12-13)")
+        bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
+        self.assertIn("`/tapglass app` with no port", bullets)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ import time
 
 log = logging.getLogger("tapglass")
 
+from .tapglass import tsdiscover  # noqa: E402  the listing reads it; the tests patch it here
+
 _OS = sys.platform
 
 _PROFILE = "Tapglass runs only in this gateway's main profile."
@@ -40,6 +42,10 @@ _APP_FUNNEL = ("No button: Funnel is on for this address. Tapglass sends buttons
 _APP_STEP = "No button: %s. See docs/TROUBLESHOOTING.md."
 _APP_NOT_CONNECTED = "No button: Telegram is not connected yet. Ask again in a moment."
 _APP_BUTTON = "Open app on port %d"
+_APP_NONE = ("No button: Tailscale Serve shares no app on this machine. Only a local port shared at / counts, "
+             "never the Tapglass viewer. To see what one port needs, send /tapglass app PORT.")
+_APP_LINE = "Port %d: %s"
+_APP_MORE = "No button for ports %s: at most 5 at a time. Send /tapglass app PORT for each."
 
 _SERVE_RUN = {
     "linux": "As an administrator (root), run:\ntailscale serve --bg --https=%d %d",
@@ -186,15 +192,21 @@ async def _tool(args, **_):
     return _reply(**await _deliver(uid, page_id))
 
 
+def _viewer_port():
+    """The local port the viewer runs on: the running instance's port when set, else the configured port."""
+    from .viewer import adapter
+
+    instance = adapter.latest()
+    return instance.port if instance is not None and instance.port is not None else _PORT
+
+
 async def _app_button(uid, port):
     """Check Serve shares the local port, then send the lasting button. Returns the tool's JSON-ready dict."""
     from .tapglass import tsdiscover
-    from .viewer import adapter
 
     if os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
         return {"ok": False, "result": _APP_OFF}
-    instance = adapter.latest()
-    viewer_port = instance.port if instance is not None and instance.port is not None else _PORT
+    viewer_port = _viewer_port()
     if port == viewer_port:
         return {"ok": False, "result": _APP_SELF % viewer_port}
     if not _TS_OK:
@@ -243,6 +255,36 @@ async def _app(args, **_):
     if refusal is not None:
         return _reply(False, refusal)
     return _reply(**await _app_button(uid, args["port"]))
+
+
+async def _app_list(uid):
+    """/tapglass app with no port: one button per app already shared on this machine, at most 5."""
+    if os.path.isfile(os.path.join(_HOME, "tapglass", "off")):
+        return _APP_OFF
+    if not _TS_OK:
+        return _APP_STEP % "config tailscale"
+    try:
+        found = await asyncio.wait_for(asyncio.to_thread(tsdiscover.served, _TS), 8)
+    except asyncio.TimeoutError:
+        return _APP_STEP % tsdiscover.STEP_NO_ANSWER
+    if found.step is not None:
+        return _APP_STEP % found.step
+    ports = [p for p in found.ports if p != _viewer_port()]
+    if not ports:
+        return _APP_NONE
+
+    async def button(port):
+        return (await _app_button(uid, port))["result"]
+
+    if len(ports) == 1:
+        return await button(ports[0])
+    lines = []
+    for port in ports[:5]:
+        lines.append(_APP_LINE % (port, await button(port)))
+    reply = "\n".join(lines)
+    if len(ports) > 5:
+        reply += "\n" + _APP_MORE % ", ".join(str(p) for p in ports[5:])
+    return reply
 
 
 def _write_off_marker():
@@ -390,6 +432,8 @@ async def _command(raw_args, *, source=None, **_):
         return refusal
     parts = arg.split()
     if parts and parts[0] == "app":
+        if len(parts) == 1:
+            return await _app_list(uid)
         if len(parts) == 2 and parts[1].isascii() and parts[1].isdecimal() and len(parts[1]) <= 5 \
                 and 1 <= int(parts[1]) <= 65535:
             return (await _app_button(uid, int(parts[1])))["result"]

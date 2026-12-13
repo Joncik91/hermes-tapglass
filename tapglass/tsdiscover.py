@@ -22,6 +22,8 @@ STEP_FUNNEL = "Funnel is on for this address"
 
 Status = namedtuple("Status", "dns login problem")
 Served = namedtuple("Served", "mapped https_port funnel used")
+Listed = namedtuple("Listed", "ports step")
+_Listen = namedtuple("_Listen", "status serve step")
 
 _DNS_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 _LOGIN_RE = re.compile(r"[A-Za-z0-9._%+@-]{3,254}")
@@ -324,21 +326,60 @@ def run(binary, which):
             time.sleep(0.05)
 
 
-def discover(setting, port):
-    """Find tailscale, run status and serve, and map the port to an origin. Never raises."""
+def _listen(setting):
+    """Find tailscale, run status and serve status; their parsed status and serve output, or the step."""
     binary = find_binary(setting)
     if binary is None:
-        return Result(None, None, None, False, frozenset(), STEP_NOT_FOUND)
+        return _Listen(None, None, STEP_NOT_FOUND)
     st_run = run(binary, "status")
     if st_run.problem is not None:
-        return Result(None, None, None, False, frozenset(), st_run.problem)
+        return _Listen(None, None, st_run.problem)
     st = parse_status(st_run.data)
     if st.problem is not None:
-        return Result(None, None, None, False, frozenset(), st.problem)
+        return _Listen(None, None, st.problem)
     got = run(binary, "serve")
     if got.problem is not None:
-        return Result(None, None, None, False, frozenset(), got.problem)
-    sv = parse_serve(got.data, st.dns, port)
+        return _Listen(None, None, got.problem)
+    return _Listen(st, got.data, None)
+
+
+def served_ports(data, dns):
+    """The local ports shared at / on an HTTPS port, sorted, each once; the same rule as parse_serve's mapped."""
+    cfg = _load(data)
+    if cfg is None:
+        return []
+    web = cfg.get("Web")
+    if not _is_dict(web):
+        return []
+    keep = set()
+    for entry in web.values():
+        handlers = entry.get("Handlers") if _is_dict(entry) else None
+        root = handlers.get("/") if _is_dict(handlers) else None
+        proxy = root.get("Proxy") if _is_dict(root) else None
+        if not isinstance(proxy, str):
+            continue
+        tail = proxy.rstrip("/")
+        candidate = _port_key(tail.rpartition(":")[2])
+        if candidate is not None and _mapped_ports(cfg, dns, candidate):
+            keep.add(candidate)
+    return sorted(keep)
+
+
+def served(setting):
+    """The local ports shared at /, or the step that blocks the listing; the same two reads as discover."""
+    got = _listen(setting)
+    if got.step is not None:
+        return Listed([], got.step)
+    return Listed(served_ports(got.serve, got.status.dns), None)
+
+
+def discover(setting, port):
+    """Find tailscale, run status and serve, and map the port to an origin. Never raises."""
+    got = _listen(setting)
+    if got.step is not None:
+        return Result(None, None, None, False, frozenset(), got.step)
+    st = got.status
+    sv = parse_serve(got.serve, st.dns, port)
     if not sv.mapped:
         return Result(None, st.login, None, False, sv.used, step_serve_missing(port))
     return Result(origin_for(st.dns, sv.https_port), st.login, sv.https_port, sv.funnel, sv.used, None)

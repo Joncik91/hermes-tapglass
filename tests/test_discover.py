@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import random
+import re
 import shutil
 import stat
 import subprocess
@@ -375,6 +376,56 @@ class GeneratedServeConfigs(unittest.TestCase):
             got = T.pick_https_port(used)
             self.assertTrue(got is None or got not in used)
             self.assertEqual(got is None, {443, 8443, 10000} <= used)
+
+
+class ServedPorts(unittest.TestCase):
+    def test_E10_the_listed_ports_follow_the_mapped_rule(self):
+        self.assertTrue(hasattr(T, "served_ports"), "served_ports does not exist")
+        U = 3000
+
+        def ports(obj):
+            return T.served_ports(obj if isinstance(obj, bytes) else raw(obj), HOST)
+
+        def one(**kw):
+            kw.setdefault("proxy", "http://127.0.0.1:%d" % U)
+            return serve_map(443, **kw)
+
+        def handler(value):
+            d = one()
+            d["Web"][HOST + ":443"]["Handlers"] = {"/": value}
+            return d
+
+        plain = one()
+        plain["TCP"] = {"443": {}}
+        nothing = {"empty": {}, "path": one(mount="/x"), "insecure": one(proxy="https+insecure://127.0.0.1:%d" % U),
+                   "lan": one(proxy="http://192.168.1.5:%d" % U), "v6": one(proxy="http://[::1]:%d" % U),
+                   "text": handler({"Text": "hi"}), "files": handler({"Path": "/srv/www"}),
+                   "foreground": {"Foreground": {"abc": one()}},
+                   "tcp": {"TCP": {"2222": {"TCPForward": "127.0.0.1:22"}}}, "other host": one(host="other.example.org"),
+                   "not https": plain, "not json": b"not json", "list": b"[]", "number": b"5"}
+        for name, config in nothing.items():
+            with self.subTest(name):
+                self.assertEqual(ports(config), [])
+        self.assertEqual(ports(one(proxy="http://127.0.0.1:%d" % P)), [P])
+        several = serve_map(443, 8443, proxy="http://127.0.0.1:3000")
+        other = serve_map(10000, proxy="http://127.0.0.1:4000")
+        several["TCP"].update(other["TCP"])
+        several["Web"].update(other["Web"])
+        self.assertEqual(ports(several), [3000, 4000])
+        for form in ("localhost:3000/", "3000", "http://localhost:3000"):
+            with self.subTest(form):
+                self.assertEqual(ports(one(proxy=form)), [3000])
+        self.assertEqual(ports(one(funnel=(443,))), [3000])
+        rnd = random.Random(20261215)
+        full = empty = 0
+        for i in range(2000):
+            text = raw(gen_config(rnd))
+            candidates = {int(x) for x in re.findall(rb"[0-9]+", text)} | {P, P + 1}
+            want = sorted(n for n in candidates if 1 <= n <= 65535 and T.parse_serve(text, HOST, n).mapped)
+            self.assertEqual(T.served_ports(text, HOST), want, (i, text))
+            full += bool(want)
+            empty += not want
+        self.assertGreaterEqual(min(full, empty), 50, (full, empty))
 
 
 # ---- running the program (C6-C11) ---------------------------------------------------------------------------

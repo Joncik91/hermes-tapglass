@@ -18,6 +18,7 @@ works once, within 5 minutes, and is then removed.
 | `/tapglass off` | closes the viewer, and keeps it closed after restarts |
 | `/tapglass on` | opens it again |
 | `/tapglass app PORT` | sends a button for an app already shared on that local port, with no agent step |
+| `/tapglass app` | sends one button per app already shared on this machine (at most 5), with no agent step |
 
 ## Apps
 
@@ -33,6 +34,11 @@ Telegram. Bind your apps to `127.0.0.1` so only Serve reaches them.
 
 Faster, with no agent step: send `/tapglass app 3000`. It runs the same
 checks and sends the same button.
+
+Send `/tapglass app` with no port for one button per app already shared, at
+most 5, lowest port first. Any local port Tailscale Serve shares at `/`
+counts as an app; the Tapglass viewer is left out, and Tapglass shares
+nothing new.
 
 `/tapglass off` stops new app buttons. It cannot take back one already sent.
 To stop sharing, run `tailscale serve --https=PORT off`: on Linux put `sudo`

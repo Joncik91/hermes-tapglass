@@ -7,6 +7,7 @@
   `/tapglass off` cannot take back one already sent; stop the app or remove
   its share instead.
 - New command `/tapglass app PORT`: the same app button with no agent step.
+- `/tapglass app` with no port sends one button per app already shared (at most 5).
 - The Funnel check is stricter: Funnel is refused on any Serve mapping that
   reaches the port, not only on the mapping the viewer is found on, and
   Funnel inside a Foreground block is seen too.
