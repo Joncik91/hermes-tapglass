@@ -14,8 +14,6 @@ import time
 
 log = logging.getLogger("tapglass")
 
-from .tapglass import tsdiscover  # noqa: E402  the listing reads it; the tests patch it here
-
 _OS = sys.platform
 
 _PROFILE = "Tapglass runs only in this gateway's main profile."
@@ -263,6 +261,7 @@ async def _app_list(uid):
         return _APP_OFF
     if not _TS_OK:
         return _APP_STEP % "config tailscale"
+    from .tapglass import tsdiscover
     try:
         found = await asyncio.wait_for(asyncio.to_thread(tsdiscover.served, _TS), 8)
     except asyncio.TimeoutError:

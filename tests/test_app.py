@@ -6,6 +6,7 @@ with the captured `tests/fixtures/tailscale` files (A13); `hermes plugins valida
 import asyncio
 import collections
 import contextlib
+import importlib.util
 import io
 import json
 import logging
@@ -639,8 +640,8 @@ if POSIX:
             self.serve(serve_config(U, funnel=True))
             self.listed("app", APP_FUNNEL, [])
             self.serve(mapping({443: U}))
-            with mock.patch.object(self.plugin.tsdiscover, "served", lambda setting: Listed([U, U + 9], None),
-                                   create=True):
+            tsd = sys.modules[self.plugin.__name__ + ".tapglass.tsdiscover"]
+            with mock.patch.object(tsd, "served", lambda setting: Listed([U, U + 9], None), create=True):
                 gone = APP_SERVE % (U + 9, RUN["linux"] % (8443, U + 9))
                 self.listed("app", APP_LINE % (U, APP_OK) + "\n" + APP_LINE % (U + 9, gone), [(U, self.url())])
             self.serve(mapping({443: U, 8443: U + 1}))
@@ -808,6 +809,16 @@ class AppDocs(unittest.TestCase):
         entry = section(changelog, "0.3.0 (2026-12-13)")
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
         self.assertIn("`/tapglass app` with no port", bullets)
+
+
+class AsAPlainModule(unittest.TestCase):
+    def test_E12_the_plugin_file_loads_without_a_parent_package(self):
+        """pytest imports the repo's root __init__.py as a plain module: no import of our own at the top."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "__init__.py")
+        spec = importlib.util.spec_from_file_location("tapglass_plain_module", path, submodule_search_locations=None)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(callable(module.register))
 
 
 if __name__ == "__main__":
