@@ -218,6 +218,7 @@ if POSIX:
 
         def test_A7_only_one_integer_port_is_accepted(self):
             self.start()
+            self.plugin._OS = "linux"  # the expected advice below is the Linux one, on every system
             U, P = self.U, self.port
             bad = [{"port": True}, {"port": "3000"}, {"port": 3000.0}, {"port": 0}, {"port": 65536}, {"port": -1},
                    {"port": None}, {}, {"port": U, "host": "x"}, {"url": "https://example.org"}, [U]]
