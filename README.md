@@ -9,7 +9,8 @@ network.
 
 - Only the one Telegram user you configure can open a page.
 - `tapglass_app` sends a lasting button for your own web app on the same
-  link, private to your tailnet.
+  link, private to your tailnet. `/tapglass app PORT` sends the same button
+  without waiting for the agent ([Usage](docs/USAGE.md#apps)).
 - Nothing is public: the viewer listens on `127.0.0.1` only. Tailscale Serve
   makes it reachable to your tailnet. Funnel is refused.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.
