@@ -19,7 +19,7 @@ network.
   the button through your bot, and the page on your phone loads Telegram's
   script from telegram.org.
 
-**Status:** early release (0.2.0). Tested on Linux with an Android phone.
+**Status:** early release (0.3.0). Tested on Linux with an Android phone.
 iPhone is not tested. macOS and Windows pass the automated tests in CI and are
 not yet tested live.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-13)
 
 - New tool `tapglass_app`: a lasting Telegram button for a web app this
   machine serves over Tailscale. The button is not removed when used, and

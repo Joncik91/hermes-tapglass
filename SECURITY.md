@@ -123,8 +123,11 @@ exposes a port is typed by a person.
 Linux was tested live with an Android phone on 0.1.0 and 0.2.0. iPhone has not
 been tested. macOS and Windows have not been tested live; they pass the
 automated tests only. Refusing a second person and the `/tapglass setup`
-command are covered by automated tests, not tried live. The `tapglass_app`
-tool and its limits are covered by automated tests, not tried live.
+command are covered by automated tests, not tried live. On 12 and 13
+December 2026, with 0.3.0 before release on an Android phone, a `tapglass_app`
+button opened its app, `/tapglass app PORT` sent the button at once, and the
+same button opened the app again 10 minutes later. Longer periods and the
+other limits of app buttons are covered by automated tests or by no test.
 
 ## Privileges
 
