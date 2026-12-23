@@ -17,8 +17,11 @@ log = logging.getLogger("tapglass")
 _OS = sys.platform
 
 _PROFILE = "Tapglass runs only in this gateway's main profile."
-_OK = ("Page ready. Its button is in this chat: it opens this page once, within 5 minutes. "
-       "For a new button later, send /tapglass.")
+_SAVED = ('Saved as "%s", version %d. The button in this chat opens it any time and always shows the newest version. '
+          "Its file, to read before changing it: %s")
+_ARGS = ("Give name (1 to 40 characters: a-z, 0-9 and -, for example trip-plan) and html, the complete self-contained "
+         "HTML page.")
+_SENT = 'Button sent for "%s". It keeps working.'
 _OFF = ("Page stored, but the viewer is not answering (%s), so no button was sent. "
         "Send /tapglass on, or see the README.")
 _NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
@@ -145,37 +148,40 @@ async def _viewer_reason():
     return await _probe_checked(instance)
 
 
-async def _deliver(uid, page_id):
-    """Check the viewer, then send the button. Returns the tool's JSON-ready dict."""
-    from .tapglass import core
+async def _deliver(uid, name):
+    """Check the viewer, then send the artifact's lasting button. Returns the tool's JSON-ready dict,
+    with the result left None when the button was sent."""
+    from .tapglass import core, store
     from .viewer import adapter
 
     reason = await _viewer_reason()
     if reason is not None:
         return {"ok": False, "result": _OFF % reason}
     instance = adapter.latest()
-    token = core.mint(core.process_key(), uid, page_id, time.time(), core.TTL_S)
-    url = instance.origin + "/launch?lt=" + token
+    artifact_key = store.key(_HOME, uid, name)
+    url = "%s/launch?a=%s&k=%s" % (instance.origin, name, artifact_key)
     try:
-        answer = await send_button(uid, url, "Open page")
+        answer = await send_button(uid, url, "Open " + name, ttl=None)
     except Exception as e:
         log.warning("tapglass: button send failed (%s)", type(e).__name__)
         return {"ok": False, "result": _UNKNOWN % type(e).__name__}
     if answer is None:
-        return {"ok": True, "result": _OK}
+        return {"ok": True, "result": None}
     return {"ok": False, "result": answer}
 
 
 async def _tool(args, **_):
-    """The `tapglass_page` tool: store the page, check the viewer, send its button."""
+    """The `tapglass_page` tool: store the page, check the viewer, send its lasting button."""
     from gateway import session_context
 
-    from .tapglass import core
+    from .tapglass import core, store
 
     if not _LAUNCH:
         return _reply(False, _PROFILE)
-    if not isinstance(args, dict) or set(args) != {"html"} or not isinstance(args["html"], str):
-        return _reply(False, "Give exactly one argument: html, the complete self-contained HTML page.")
+    if not isinstance(args, dict) or set(args) != {"name", "html"} \
+            or not isinstance(args["name"], str) or not isinstance(args["html"], str) \
+            or not store.name_ok(args["name"]):
+        return _reply(False, _ARGS)
     uid, refusal = core.check_caller(_Allow(_ALLOW),
                                      session_context.get_session_env("HERMES_SESSION_PLATFORM"),
                                      session_context.get_session_env("HERMES_SESSION_CHAT_TYPE"),
@@ -184,10 +190,14 @@ async def _tool(args, **_):
     if refusal is not None:
         return _reply(False, refusal)
     try:
-        page_id = core.store_page(_HOME, args["html"], uid)
+        version = store.save(_HOME, uid, args["name"], args["html"])
     except core.PageError as e:
         return _reply(False, "Page not stored: %s." % e)
-    return _reply(**await _deliver(uid, page_id))
+    sent = await _deliver(uid, args["name"])
+    if sent["ok"]:
+        sent["result"] = _SAVED % (args["name"], version,
+                                   store.version_path(_HOME, uid, args["name"], version))
+    return _reply(**sent)
 
 
 def _viewer_port():
@@ -411,7 +421,7 @@ async def _setup(uid):
 
 async def _command(raw_args, *, source=None, **_):
     """/tapglass, /tapglass on|off|status."""
-    from .tapglass import core, tsdiscover
+    from .tapglass import core, store, tsdiscover
     from .viewer import adapter
 
     if not _LAUNCH:
@@ -438,10 +448,13 @@ async def _command(raw_args, *, source=None, **_):
             return (await _app_button(uid, int(parts[1])))["result"]
         return _APP_USAGE
     if arg == "":
-        page_id = core.latest_page(_HOME, uid)
-        if page_id is None:
+        good = [(name, date) for name, damaged, date in
+                (await asyncio.to_thread(store.artifacts, _HOME, uid)) if not damaged]
+        if not good:
             return _NONE
-        return (await _deliver(uid, page_id))["result"]
+        newest = max(good, key=lambda item: (item[1], item[0]))[0]
+        sent = await _deliver(uid, newest)
+        return _SENT % newest if sent["ok"] else sent["result"]
     if arg == "off":
         _write_off_marker()
         instance = adapter.latest()
@@ -461,7 +474,7 @@ async def _command(raw_args, *, source=None, **_):
         return "Viewer could not start: %s." % (instance.fail_reason or "viewer off")
     if arg == "status":
         instance = adapter.latest()
-        n = core.count_pages(_HOME)
+        n = await asyncio.to_thread(store.count, _HOME, uid)
         listening = instance is not None and instance.listening
         marked = os.path.isfile(os.path.join(_HOME, "tapglass", "off"))
         port = instance.port if instance is not None and instance.port is not None else _PORT
@@ -511,17 +524,23 @@ def register(ctx):
     _PORT = _port_setting(ctx.get_config("port"))
     _PORT_OK = _PORT is not None
     _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
-    ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"])
+    ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}",
+                                     r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"])
     ctx.register_tool(
         name="tapglass_page", toolset="tapglass", handler=_tool, is_async=True,
         schema={"name": "tapglass_page",
-                "description": "Hand the user ONE self-contained static HTML page (inline CSS and JS, no network, "
-                               "at most 256 KiB). The page is stored and a button that opens it is sent to this "
-                               "private chat.",
+                "description": "Store ONE self-contained static HTML page (inline CSS and JS, no network, at most "
+                               "256 KiB) under a name and send a button to this private chat that opens it any time. "
+                               "The page is an artifact: a dashboard, a tracker or anything else the user asked for. "
+                               "Two pages under the same name are versions of one artifact, so for a new page pick "
+                               "a name that is not in use. The tool cannot save what the user types.",
                 "parameters": {"type": "object",
-                               "properties": {"html": {"type": "string",
+                               "properties": {"name": {"type": "string",
+                                                       "description": "The artifact's name: 1 to 40 characters of "
+                                                                      "a-z, 0-9 and -, not in use for a new page."},
+                                              "html": {"type": "string",
                                                        "description": "The complete self-contained HTML page."}},
-                               "required": ["html"], "additionalProperties": False}})
+                               "required": ["name", "html"], "additionalProperties": False}})
     ctx.register_tool(
         name="tapglass_app", toolset="tapglass", handler=_app, is_async=True,
         schema={"name": "tapglass_app",

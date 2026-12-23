@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import logging
@@ -15,18 +16,26 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock as mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_adapter import Ctx, bind_error  # noqa: E402
 from test_send import L  # noqa: E402
+from test_initdata import BOT_ID, fields, sign_ed  # noqa: E402
 import hermes_constants  # noqa: E402
 from gateway import session_context  # noqa: E402
 from gateway.config import PlatformConfig  # noqa: E402
 
 PROFILE = "Tapglass runs only in this gateway's main profile."
-OK = ("Page ready. Its button is in this chat: it opens this page once, within 5 minutes. "
-      "For a new button later, send /tapglass.")
+SAVED = ('Saved as "%s", version %d. The button in this chat opens it any time and always shows the newest version. '
+         "Its file, to read before changing it: %s")
+SENT = 'Button sent for "%s". It keeps working.'
+ARGS = ("Give name (1 to 40 characters: a-z, 0-9 and -, for example trip-plan) and html, the complete self-contained "
+        "HTML page.")
+DAMAGED = '"%s" is damaged: send /tapglass delete %s'
+OLD_PATTERN = r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"
+NEW_PATTERN = r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"
 OFF = "Page stored, but the viewer is not answering (%s), so no button was sent. Send /tapglass on, or see the README."
 NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
 NONE = "No page is stored for you. Ask the agent for one."
@@ -84,8 +93,10 @@ class P(L):
     def on_x(self, coroutine):
         return asyncio.run_coroutine_threadsafe(coroutine, self.x).result(15)
 
-    def tool(self, html="<p>hello</p>", **extra):
-        args = dict({"html": html}, **extra)
+    def tool(self, html="<p>hello</p>", name="costs", **extra):
+        return self.call(dict({"name": name, "html": html}, **extra))
+
+    def call(self, args):
         return json.loads(self.run_(self.ctx.tools["tapglass_page"]["handler"](args)))
 
     def command(self, raw="", user=7, chat=None, chat_type="dm", platform="telegram"):
@@ -93,34 +104,109 @@ class P(L):
                                        chat_id=str(chat or user), user_id=str(user))
         return self.on_x(self.ctx.commands["tapglass"](raw, source=source, platform=platform))
 
-    def pages(self):
-        directory = os.path.join(self.home, "tapglass", "pages")
-        return sorted(os.listdir(directory)) if os.path.isdir(directory) else []
+    def artifacts(self):
+        return os.path.join(self.home, "tapglass", "artifacts")
+
+    def folder(self, name, uid=7):
+        return os.path.join(self.artifacts(), "a.%d.%s" % (uid, name))
+
+    def path(self, name, n, uid=7):
+        return os.path.join(self.folder(name, uid), "v.%d.html" % n)
+
+    def stored(self):
+        """Every stored version file, as (artifact folder, file name)."""
+        if not os.path.isdir(self.artifacts()):
+            return []
+        return sorted((d, f) for d in os.listdir(self.artifacts()) for f in os.listdir(os.path.join(self.artifacts(), d))
+                      if f.startswith("v."))
+
+    def key(self, name, uid=7):
+        with open(os.path.join(self.folder(name, uid), "artifact.json"), "rb") as f:
+            return json.loads(f.read())["key"]
+
+    def text(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def store(self):
+        try:
+            __import__(self.plugin.__name__ + ".tapglass.store")
+        except ImportError:
+            self.fail("tapglass.store is missing")
+        return sys.modules[self.plugin.__name__ + ".tapglass.store"]
+
+    def age(self, name, n, seconds, uid=7):
+        when = time.time() - seconds
+        os.utime(self.path(name, n, uid), (when, when))
+
+    def sent_buttons(self):
+        """(chat, message text, button label, url) of every button sent."""
+        found = []
+        for _, chat, text, markup in self.bot.sent:
+            button = markup.args[0][0][0]
+            label = button.kwargs.get("text", button.args[0] if button.args else None)
+            found.append((chat, text, label, button.kwargs["web_app"].kwargs["url"]))
+        return found
 
     def sent_urls(self):
-        return [markup.args[0][0][0].kwargs["web_app"].kwargs["url"] for _, _, _, markup in self.bot.sent]
+        return [url for _, _, _, url in self.sent_buttons()]
 
-    def token(self, url):
-        prefix = "http://127.0.0.1:%d/launch?lt=" % self.port
-        self.assertTrue(url.startswith(prefix), url)
-        server = sys.modules[self.plugin.__name__ + ".viewer.server"]
-        payload = server.verify(self.core.process_key(), url[len(prefix):], time.time())
-        self.assertIsNotNone(payload, "the viewer rejects its own token")
-        return url[len(prefix):], payload
+    def link(self, url):
+        """The (name, key) of a button link, which must have exactly C2's shape."""
+        pattern = r"http://127\.0\.0\.1:%d/launch\?a=([a-z0-9-]{1,40})&k=([0-9a-f]{32})" % self.port
+        match = re.fullmatch(pattern, url)
+        self.assertIsNotNone(match, url)
+        return match.group(1), match.group(2)
+
+    def request(self, method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            headers = {} if body is None else {"Content-Type": "application/json"}
+            conn.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
+            r = conn.getresponse()
+            return r.status, r.read()
+        finally:
+            conn.close()
+
+    def open_link(self, url):
+        """What the shell does with the link: sign in, then fetch the page."""
+        name, key = self.link(url)
+        self.bot.id = BOT_ID
+        init = sign_ed(fields(auth_date=int(time.time()) - 5, user={"id": 7, "first_name": "T"}))
+        status, data = self.request("POST", "/session", {"name": name, "key": key, "init_data": init})
+        self.assertEqual(status, 200, data)
+        status, body = self.request("GET", "/app/page?t=" + json.loads(data)["page"])
+        self.assertEqual(status, 200, body)
+        return body
 
     def marker(self):
         return os.path.exists(os.path.join(self.home, "tapglass", "off"))
 
-    def test_P7_store_check_send(self):
+    def test_B1_store_check_send(self):
         self.start()
-        self.assertEqual(self.tool("<p>one</p>"), {"ok": True, "result": OK})
-        self.assertEqual(len(self.bot.sent), 1)
-        self.assertEqual(self.bot.sent[0][1], 7)
-        _, payload = self.token(self.sent_urls()[0])
-        self.assertEqual(payload["u"], 7)
-        self.assertEqual(self.pages(), ["p.7.%s.html" % payload["p"]])
-        with open(os.path.join(self.home, "tapglass", "pages", self.pages()[0])) as f:
-            self.assertEqual(f.read(), "<p>one</p>")
+        self.assertEqual(self.tool("<p>one</p>"),
+                         {"ok": True, "result": SAVED % ("costs", 1, self.path("costs", 1))})
+        self.assertEqual(self.text(self.path("costs", 1)), "<p>one</p>")
+        self.assertEqual(self.sent_buttons(),
+                         [(7, "Open costs", "Open costs",
+                           "http://127.0.0.1:%d/launch?a=costs&k=%s" % (self.port, self.key("costs")))])
+        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>one</p>")
+
+    def test_B2_the_button_is_never_removed(self):
+        self.start()
+        self.assertIs(self.tool()["ok"], True)
+        time.sleep(0.2)
+        self.assertEqual((len(self.bot.sent), set(self.plugin._tasks), self.bot.deleted), (1, set(), []))
+
+    def test_B3_the_link_works_after_a_restart(self):
+        self.start()
+        self.assertIs(self.tool("<p>kept</p>")["ok"], True)
+        url = self.sent_urls()[0]
+        self.on_x(self.adapter_.disconnect())
+        bot = self.bot
+        self.start()
+        self.assertIs(self.bot, bot)
+        self.assertEqual(self.open_link(url), b"<p>kept</p>")
 
     def test_P8_no_button_unless_our_viewer_answers(self):
         self.start(connect=False)
@@ -171,16 +257,16 @@ class P(L):
                 stop = occupy()
                 try:
                     start = time.monotonic()
-                    self.assertEqual(self.tool(), {"ok": False, "result": OFF % reason})
+                    self.assertEqual(self.tool("<p>%d</p>" % number), {"ok": False, "result": OFF % reason})
                     self.assertLess(time.monotonic() - start, 5)
                 finally:
                     stop()
-                self.assertEqual((len(self.pages()), self.bot.sent), (number, []))
+                self.assertEqual((len(self.stored()), self.bot.sent), (number, []))
         self.start(adapter=False)                               # plugin enabled without a restart: no adapter
-        self.assertEqual(self.tool(), {"ok": False, "result": OFF % "not configured"})
-        self.assertEqual((len(self.pages()), self.bot.sent), (len(cases) + 1, []))
+        self.assertEqual(self.tool("<p>last</p>"), {"ok": False, "result": OFF % "not configured"})
+        self.assertEqual((len(self.stored()), self.bot.sent), (len(cases) + 1, []))
 
-    def test_P9_a_failed_send_is_reported_and_not_retried(self):
+    def test_B5_a_failed_send_is_reported_and_not_retried(self):
         self.start()
         attempts = []
 
@@ -194,43 +280,51 @@ class P(L):
         self.bot.send_message = send_message
         self.assertEqual(self.tool(), {"ok": False, "result": UNKNOWN % "NetworkError"})
         self.assertEqual(attempts, [7])
+        self.assertEqual(self.text(self.path("costs", 1)), "<p>hello</p>")
 
-    def test_P10_the_same_page_twice_is_two_pages_and_two_buttons(self):
+    def test_P10_two_texts_under_one_name_are_one_artifact_with_two_versions(self):
         self.start()
-        for _ in range(2):
-            self.assertIs(self.tool("<p>same</p>")["ok"], True)
-        self.assertEqual((len(self.pages()), len(self.bot.sent)), (2, 2))
+        for n in (1, 2):
+            self.assertEqual(self.tool("<p>%d</p>" % n),
+                             {"ok": True, "result": SAVED % ("costs", n, self.path("costs", n))})
+        self.assertEqual(self.stored(), [("a.7.costs", "v.1.html"), ("a.7.costs", "v.2.html")])
+        self.assertEqual(len(self.bot.sent), 2)
+        self.assertEqual(self.sent_urls()[0], self.sent_urls()[1])
 
-    def test_P11_the_command_sends_the_callers_newest_page(self):
+    def test_B6_the_command_sends_the_callers_newest_artifact(self):
         self.start()
-        old = self.core.store_page(self.home, "<p>a</p>", uid=7)
-        new = self.core.store_page(self.home, "<p>b</p>", uid=7)
-        other = self.core.store_page(self.home, "<p>c</p>", uid=8)
-        now = time.time()
-        for uid, pid, age in ((7, old, 100), (7, new, 50), (8, other, 1)):
-            path = os.path.join(self.home, "tapglass", "pages", "p.%d.%s.html" % (uid, pid))
-            os.utime(path, (now - age, now - age))
-        self.command("")
-        self.assertEqual(len(self.bot.sent), 1)
-        self.assertEqual(self.token(self.sent_urls()[0])[1]["p"], new)
-        for pid in (old, new):
-            os.unlink(os.path.join(self.home, "tapglass", "pages", "p.7.%s.html" % pid))
+        store = self.store()
         self.assertEqual(self.command(""), NONE)
+        for uid, name, seconds in ((7, "old", 300), (7, "costs", 200), (7, "broken", 100), (8, "theirs", 1)):
+            store.save(self.home, uid, name, "<p>%s</p>" % name)
+            self.age(name, 1, seconds, uid)
+        with open(self.path("broken", 1), "w"):
+            pass                                                  # an empty current version: damaged
+        self.age("broken", 1, 100)
+        self.assertEqual(self.command(""), SENT % "costs")
+        self.assertEqual([b[:3] for b in self.sent_buttons()], [(7, "Open costs", "Open costs")])
+        self.assertEqual(self.link(self.sent_urls()[0]), ("costs", self.key("costs")))
+        for name in ("old", "costs"):
+            os.unlink(self.path(name, 1))
+        self.assertEqual(self.command(""), NONE)                  # only damaged ones are left
         self.assertEqual(len(self.bot.sent), 1)
 
-    def test_P12_only_the_allowed_private_chat_in_the_main_profile(self):
+    def test_B7_only_the_allowed_private_chat_in_the_main_profile(self):
         self.start()
-        self.core.store_page(self.home, "<p>mine</p>", uid=7)
-        before = self.pages()
+        self.store().save(self.home, 7, "mine", "<p>mine</p>")
+        before = self.stored()
         for who in (dict(user=8), dict(user=7, chat=-100, chat_type="group"), dict(user=7, platform="cli")):
             with self.subTest(who=who):
                 self.session(who["user"], who.get("chat"), who.get("chat_type", "dm"), who.get("platform", "telegram"))
-                self.assertIs(self.tool()["ok"], False)
+                refused = self.tool()
+                self.assertIs(refused["ok"], False)
+                self.assertNotIn(refused["result"], (ARGS, PROFILE))
+                self.assertNotIn("Give ", refused["result"])
                 for raw in ("", "off", "on", "status"):
                     reply = self.command(raw, **who)
                     self.assertNotIn("Viewer", reply)
-                    self.assertNotEqual(reply, OK)
-                self.assertEqual((self.pages(), self.bot.sent, self.marker()), (before, [], False))
+                    self.assertNotIn("sent", reply.lower())
+                self.assertEqual((self.stored(), self.bot.sent, self.marker()), (before, [], False))
                 self.assertIsNotNone(bind_error("127.0.0.1", self.port))          # still listening
         self.assertEqual(self.on_x(self.ctx.commands["tapglass"]("off")), "Not allowed.")      # no sender identity
         self.assertFalse(self.marker())
@@ -242,7 +336,7 @@ class P(L):
         self.assertEqual(self.tool(), {"ok": False, "result": PROFILE})
         for raw in ("", "off", "on", "status"):
             self.assertEqual(self.command(raw), PROFILE)
-        self.assertEqual((self.pages(), self.bot.sent, self.marker()), (before, [], False))
+        self.assertEqual((self.stored(), self.bot.sent, self.marker()), (before, [], False))
 
     def test_P13_off_on_status(self):
         self.start()
@@ -272,7 +366,7 @@ class P(L):
 
     def test_P8_a_slow_check_does_not_stall_the_gateway_loop(self):
         self.start(connect=False)
-        self.core.store_page(self.home, "<p>a</p>", uid=7)
+        self.store().save(self.home, 7, "a", "<p>a</p>")
         listener = socket.socket()
         self.addCleanup(listener.close)
         listener.bind(("127.0.0.1", self.port))
@@ -286,7 +380,7 @@ class P(L):
         self.assertLess(time.monotonic() - start, 1)
         self.assertEqual(reply.result(10), OFF % "timeout")
 
-    def test_P14_no_token_url_or_page_text_in_logs_or_replies(self):
+    def test_B8_no_key_url_or_page_text_in_logs_or_replies(self):
         self.start()
         records = io.StringIO()
         handler = logging.StreamHandler(records)
@@ -298,33 +392,67 @@ class P(L):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             self.assertIs(self.tool("<p>SECRET-PAGE</p>")["ok"], True)
-            token, _ = self.token(self.sent_urls()[0])
+            url = self.sent_urls()[0]
+            _, key = self.link(url)
+            self.assertEqual(self.open_link(url), b"<p>SECRET-PAGE</p>")
 
             async def send_message(chat_id, text, reply_markup=None):
                 raise RuntimeError(reply_markup.args[0][0][0].kwargs["web_app"].kwargs["url"])
 
             self.bot.send_message = send_message
-            reply = self.tool("<p>SECRET-PAGE</p>")["result"]
-        self.assertEqual(reply, UNKNOWN % "RuntimeError")
+            reply = self.tool("<p>SECRET-PAGE 2</p>")["result"]
+            command = self.command("")
+        self.assertEqual((reply, command), (UNKNOWN % "RuntimeError",) * 2)
         seen = records.getvalue() + errors.getvalue()
-        for secret in (token, "launch?lt=", "SECRET-PAGE", "Traceback"):
+        for secret in (key, "launch?a=", "SECRET-PAGE", "Traceback"):
             self.assertNotIn(secret, seen)
-        self.assertEqual(self.ctx.patterns, [r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"])
-        self.assertTrue(re.search(self.ctx.patterns[0], "button " + token))
+        self.assertEqual(self.ctx.patterns, [OLD_PATTERN, NEW_PATTERN])
+        self.assertTrue(re.search(self.ctx.patterns[1], "button " + url))
 
-    def test_P15_the_tool_takes_only_html(self):
+    def test_B4_the_tool_takes_only_name_and_html(self):
+        self.start()
+        for args in ({"html": "<p>x</p>"}, {"name": "costs", "html": "<p>x</p>", "chat_id": 999},
+                     {"name": "My Page", "html": "<p>x</p>"}, {"name": "costs", "html": 5},
+                     {"name": 5, "html": "<p>x</p>"}):
+            with self.subTest(args=args):
+                self.assertEqual(self.call(args), {"ok": False, "result": ARGS})
+        self.assertEqual((self.stored(), self.bot.sent), ([], []))
+        self.assertEqual(self.tool(""), {"ok": False, "result": "Page not stored: page size out of range."})
+        self.assertEqual((self.stored(), self.bot.sent), ([], []))
+        self.assertIs(self.tool()["ok"], True)
+        with open(self.path("costs", 1), "w"):
+            pass                                                  # damaged: never written over
+        self.assertEqual(self.tool("<p>new</p>"),
+                         {"ok": False, "result": "Page not stored: %s." % (DAMAGED % ("costs", "costs"))})
+        self.assertEqual((self.stored(), len(self.bot.sent)), ([("a.7.costs", "v.1.html")], 1))
+
+    def test_B11_the_tool_schema(self):
         self.start()
         self.assertEqual(list(self.ctx.tools), ["tapglass_page", "tapglass_app"])
         schema = self.ctx.tools["tapglass_page"]["schema"]
         self.assertEqual(schema["name"], "tapglass_page")
         parameters = schema["parameters"]
-        self.assertEqual(list(parameters["properties"]), ["html"])
-        self.assertEqual(parameters["properties"]["html"]["type"], "string")
-        self.assertEqual((parameters["type"], parameters["required"], parameters["additionalProperties"]),
-                         ("object", ["html"], False))
-        self.assertIs(self.tool(chat_id=999)["ok"], False)
-        self.assertEqual((self.pages(), self.bot.sent), ([], []))
+        self.assertEqual(sorted(parameters["properties"]), ["html", "name"])
+        self.assertEqual([parameters["properties"][p]["type"] for p in ("name", "html")], ["string", "string"])
+        self.assertEqual((parameters["type"], sorted(parameters["required"]), parameters["additionalProperties"]),
+                         ("object", ["html", "name"], False))
+        for words in ("artifact", "dashboard", "tracker", "same name", "cannot save what the user types",
+                      "for a new page pick a name that is not in use"):
+            self.assertIn(words, schema["description"])
 
+    def test_B13_status_counts_the_callers_artifacts(self):
+        self.start()
+        store = self.store()
+        for name, versions in (("costs", 3), ("trip", 2)):
+            for n in range(versions):
+                store.save(self.home, 7, name, "<p>%d</p>" % n)
+        with open(self.path("trip", 2), "w"):
+            pass                                                  # damaged, still counted
+        os.mkdir(os.path.join(self.artifacts(), "a.7.Costs"), 0o700)
+        store.save(self.home, 8, "theirs", "<p>8</p>")
+        for n in range(7):
+            self.core.store_page(self.home, "<p>old %d</p>" % n, uid=7)
+        self.assertEqual(self.command("status"), "Viewer on, 2 pages stored.")
 
 for _name in [n for n in dir(L) if n.startswith("test_L")]:        # inherit the fixture, not the L tests
     setattr(P, _name, None)

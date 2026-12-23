@@ -17,7 +17,7 @@ for _p in (ROOT, os.path.join(ROOT, "viewer"), os.path.join(ROOT, "tests"), HERE
     sys.path.insert(0, _p)
 
 from playwright.sync_api import sync_playwright  # noqa: E402
-from tapglass import core  # noqa: E402
+from tapglass import store  # noqa: E402
 from control_server import KEY, Viewer  # noqa: E402
 from test_initdata import fields, sign_ed  # noqa: E402
 
@@ -112,9 +112,13 @@ class Base(unittest.TestCase):
         page.on("request", lambda r: page.requests.append(r.url))
         return page
 
-    def launch_url(self, viewer, html, page_id=None):
-        pid = page_id or core.store_page(self.home, html, uid=7)
-        return viewer.origin + "/launch?lt=" + core.mint(KEY, 7, pid, int(time.time()), 120)
+    def key(self, name):
+        with open(os.path.join(self.home, "tapglass", "artifacts", "a.7." + name, "artifact.json")) as f:
+            return json.load(f)["key"]
+
+    def launch_url(self, viewer, html, name="probe"):
+        store.save(self.home, 7, name, html)
+        return "%s/launch?a=%s&k=%s" % (viewer.origin, name, self.key(name))
 
     def open_probe(self, engine, html, loosen=(), click=True, init_script=None):
         viewer = self.viewer(loosen)
@@ -247,8 +251,8 @@ class Isolation(Base):
                 with self.subTest(engine=engine, run=run):
                     viewer = self.viewer(loosen)
                     page = self.tab(engine)
-                    pid = core.store_page(self.home, html, uid=7)
-                    viewer.cfg.tickets["alone"] = (7, pid, time.time() + 30)
+                    store.save(self.home, 7, "alone", html)
+                    viewer.cfg.tickets["alone"] = (7, "alone", self.key("alone"), time.time() + 30)
                     page.goto(viewer.origin + "/app/page?t=alone")
                     page.click("#go")
                     page.locator("#r:not(:empty)").wait_for(timeout=5000)
@@ -275,14 +279,26 @@ class Isolation(Base):
                 page.wait_for_timeout(1000)
                 self.assertTrue([u for u in page.requests[before:] if u.endswith("/session")])
 
+    def test_B12_the_framed_page_never_learns_the_link(self):
+        html = probe_page("out.referrer=document.referrer;")
+        loosen = [("shell", "body", ' referrerpolicy="no-referrer"', ""),
+                  ("shell", "header", ("Referrer-Policy", "no-referrer"), "unsafe-url")]
+        for engine in ENGINES:
+            with self.subTest(engine=engine, run="real"):
+                _, _, inner = self.open_probe(engine, html)
+                self.assertEqual(self.result(inner), {"referrer": ""})
+            with self.subTest(engine=engine, run="control"):
+                _, _, inner = self.open_probe(engine, html, loosen)
+                self.assertIn("/launch?a=probe&k=", self.result(inner)["referrer"])
+
 
 class Shell(Base):
-    def said(self, engine, status=None, init=True):
+    def said(self, engine, status=None, init=True, error="x"):
         viewer = self.viewer()
         page = self.tab(engine, init=init)
         if status is not None:
             page.route("**/session", lambda route: route.fulfill(status=status, content_type="application/json",
-                                                                 body='{"error":"x"}'))
+                                                                 body=json.dumps({"error": error})))
         page.goto(self.launch_url(viewer, "<p>hello</p>"))
         until(page, "!['','Starting'].includes(document.getElementById('s').textContent)")
         return page
@@ -295,6 +311,27 @@ class Shell(Base):
                 self.assertEqual(page.frame_locator("#app").locator("p").inner_text(timeout=3000), "hello")
                 self.assertRegex(page.get_attribute("#app", "src"), r"\A/app/page\?t=[A-Za-z0-9_-]{43}\Z")
                 self.assertEqual(page.get_attribute("#app", "sandbox"), "allow-scripts")
+
+    def test_B9_a_reload_shows_the_page_again(self):
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                page = self.said(engine)
+                page.reload()
+                until(page, "document.getElementById('s').textContent==='Signed in.'")
+                self.assertEqual(page.frame_locator("#app").locator("p").inner_text(timeout=3000), "hello")
+                self.assertEqual(page.get_attribute("#app", "sandbox"), "allow-scripts")
+
+    def test_B10_an_old_screen_says_to_tap_again(self):
+        cases = [(401, "init_expired", "This screen is too old. Close it and tap the button again."),
+                 (401, "init_from_future", "Denied. Ask for a new button."),
+                 (400, "bad_request", "Denied. Ask for a new button."),
+                 (404, "gone", "This page is no longer stored. Ask the agent for it again.")]
+        for engine in ENGINES:
+            for status, error, text in cases:
+                with self.subTest(engine=engine, error=error):
+                    page = self.said(engine, status=status, error=error)
+                    self.assertEqual(page.inner_text("#s"), text)
+                    self.assertTrue(page.locator("#app").is_hidden())
 
     def test_X_refusals_say_what_to_do(self):
         texts = {404: "This page is no longer stored. Ask the agent for it again.",
