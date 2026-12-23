@@ -255,7 +255,12 @@ class Store(Home):
 
 class Portable(unittest.TestCase):
     def test_P6_posix_only_calls_are_guarded(self):
-        with open(os.path.join(ROOT, "tapglass", "core.py"), encoding="utf-8") as f:
+        for module in ("core.py", "store.py"):
+            with self.subTest(module):
+                self.check_guarded(module)
+
+    def check_guarded(self, module):
+        with open(os.path.join(ROOT, "tapglass", module), encoding="utf-8") as f:
             source = f.read()
         self.assertIsNone(re.search(r"dir_fd|fchmod", source))
         self.assertIn("O_NOFOLLOW", source)
