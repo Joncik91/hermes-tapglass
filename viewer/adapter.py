@@ -1,5 +1,6 @@
 """The platform adapter: its connect() binds the viewer's one loopback listener, disconnect() closes it."""
 import asyncio
+import functools
 import json
 import errno
 import logging
@@ -14,7 +15,7 @@ from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home
 
-from ..tapglass import core, tsdiscover
+from ..tapglass import core, store, tsdiscover
 from . import server as _server
 
 log = logging.getLogger("tapglass")
@@ -265,6 +266,7 @@ class TapglassAdapter(BasePlatformAdapter):
                 origin=origin,
                 ts_login=ts_login,
                 clock=time.time,
+                read_artifact=functools.partial(store.read, str(self._home)),
             )
 
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

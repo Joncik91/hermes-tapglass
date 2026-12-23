@@ -42,6 +42,7 @@ CSP_APP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline
            "connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; "
            "frame-ancestors 'self' https://web.telegram.org https://telegram.org")
 _ORIGIN = re.compile(r"(https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?|http://127\.0\.0\.1:[0-9]{1,5})")
+_ARTIFACT_NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?\Z")
 _HEXDIGITS = set("0123456789abcdef")
 
 
@@ -164,11 +165,14 @@ def page_reader(home):
 
 
 class Config:
-    def __init__(self, key, read_page, allow, bot_id_reader, public_key_hex, origin, ts_login, clock):
+    def __init__(self, key, read_page, allow, bot_id_reader, public_key_hex, origin, ts_login, clock,
+                 read_artifact=None):
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("key must be 32 bytes")
         if not callable(read_page):
             raise ValueError("read_page")
+        if read_artifact is not None and not callable(read_artifact):
+            raise ValueError("read_artifact")
         if not _is_int(allow) or allow <= 0:
             raise ValueError("allow must be one positive Telegram user id")
         if not callable(bot_id_reader) or not callable(clock):
@@ -176,6 +180,7 @@ class Config:
         if not isinstance(public_key_hex, str) or not public_key_hex:
             raise ValueError("ed25519 mode needs the public key")
         self.key, self.read_page, self.allow = key, read_page, allow
+        self.read_artifact = read_artifact
         self.bot_id_reader, self.public_key_hex, self.ts_login = bot_id_reader, public_key_hex, ts_login
         self.origin = check_origin(origin)
         self.clock = clock
@@ -397,18 +402,28 @@ class Handler(BaseHTTPRequestHandler):
         with cfg.lock:
             hit = cfg.tickets.pop(ts[0], None) if len(ts) == 1 else None
             now = cfg.clock()
-            ok = hit is not None and now < hit[2]
+            ok = hit is not None and now < hit[-1]
         if not ok:
             cfg.note("page_ticket")
             self._json(404, {"error": "not_found"}); return
-        uid, pid, _ = hit
-        try:
-            body = cfg.read_page(uid, pid)
-        except Exception as e:
-            reason = getattr(e, "reason", None)
-            if reason:
-                cfg.note(reason)
-            self._json(404, {"error": "gone"}); return
+        if len(hit) == 4:                        # an artifact ticket: (uid, name, key, expiry)
+            uid, name, key, _ = hit
+            try:
+                body = cfg.read_artifact(uid, name, key)
+            except Exception as e:
+                reason = getattr(e, "reason", None)
+                if reason:
+                    cfg.note(reason)
+                self._json(404, {"error": "gone"}); return
+        else:                                    # the one-time launch path: (uid, page_id, expiry)
+            uid, pid, _ = hit
+            try:
+                body = cfg.read_page(uid, pid)
+            except Exception as e:
+                reason = getattr(e, "reason", None)
+                if reason:
+                    cfg.note(reason)
+                self._json(404, {"error": "gone"}); return
         self._send(200, body, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_APP})
 
     def _session(self):
@@ -416,8 +431,55 @@ class Handler(BaseHTTPRequestHandler):
         obj = self._body(LIMITS["body_bytes_session"])
         if obj is None:
             return
-        if set(obj) != {"launch", "init_data"} or not isinstance(obj["launch"], str) or not isinstance(obj["init_data"], str):
-            self._json(400, {"error": "bad_request"}); return
+        keys = set(obj)
+        if keys == {"launch", "init_data"} and isinstance(obj["launch"], str) and isinstance(obj["init_data"], str):
+            return self._session_launch(obj)
+        if (cfg.read_artifact is not None and keys == {"name", "key", "init_data"}
+                and all(isinstance(obj[k], str) for k in keys)
+                and _ARTIFACT_NAME.fullmatch(obj["name"]) is not None and _is_hex(obj["key"], 32)):
+            return self._session_artifact(obj)
+        self._json(400, {"error": "bad_request"})
+
+    def _session_artifact(self, obj):
+        """Sign in with an artifact name and key: same checks, then the artifact is read."""
+        cfg = self.server.cfg
+        try:
+            bot_id = cfg.bot_id_reader()
+        except RuntimeError:
+            cfg.note("bot_id")
+            return self._json(503, {"error": "not_ready"})
+        ok, v = initdata.check_ed25519(obj["init_data"], bot_id, cfg.public_key_hex, cfg.clock())
+        if not ok:
+            cfg.note("init_" + v)
+            return self._json(401, {"error": "init_" + v})
+        if v != cfg.allow:
+            cfg.note("not_allowlisted")
+            return self._json(401, {"error": "not_allowlisted"})
+        try:
+            cfg.read_artifact(v, obj["name"], obj["key"])
+        except Exception as e:
+            reason = getattr(e, "reason", None)
+            if reason:
+                cfg.note(reason)
+            return self._json(404, {"error": "gone"})
+        ticket = None
+        with cfg.lock:
+            now = cfg.clock()
+            for t in [t for t, s in cfg.tickets.items() if now >= s[-1]]:
+                del cfg.tickets[t]
+            if len(cfg.tickets) >= LIMITS["max_tickets"]:
+                outcome = ("ticket_cap", 503, {"error": "busy"})
+            else:
+                outcome = None
+                ticket = secrets.token_urlsafe(32)
+                cfg.tickets[ticket] = (v, obj["name"], obj["key"], now + LIMITS["ticket_ttl_s"])
+        if outcome is not None:
+            cfg.note(outcome[0])
+            return self._json(outcome[1], outcome[2])
+        self._json(200, {"page": ticket})
+
+    def _session_launch(self, obj):
+        cfg = self.server.cfg
         now = cfg.clock()
         lt = verify(cfg.key, obj["launch"], now)
         if lt is None:
@@ -442,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
             now = cfg.clock()
             for n in [n for n, e in cfg.used.items() if e < now]:
                 del cfg.used[n]
-            for t in [t for t, s in cfg.tickets.items() if now >= s[2]]:
+            for t in [t for t, s in cfg.tickets.items() if now >= s[-1]]:
                 del cfg.tickets[t]
             if lt["e"] < now:
                 outcome = ("bad_launch", 401, {"error": "bad_launch"})
