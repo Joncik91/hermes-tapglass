@@ -63,7 +63,7 @@ if POSIX:
             session_context.SESSION.update(HERMES_SESSION_PLATFORM="telegram", HERMES_SESSION_CHAT_TYPE="dm",
                                            HERMES_SESSION_CHAT_ID="7", HERMES_SESSION_USER_ID="7")
             self.addCleanup(session_context.SESSION.clear)
-            return json.loads(self.run_(self.ctx.tools["tapglass_page"]({"html": "<p>x</p>"})))
+            return json.loads(self.run_(self.ctx.tools["tapglass_page"]({"name": "x", "html": "<p>x</p>"})))
 
         def marker(self):
             os.makedirs(os.path.join(self.home, "tapglass"), 0o700, exist_ok=True)

@@ -200,6 +200,73 @@ def save(home, uid, name, html):
         raise core.PageError(type(e).__name__) from None
 
 
+def name_ok(name):
+    """Whether name follows the store's artifact-name rule."""
+    try:
+        _check_name(name)
+    except core.PageError:
+        return False
+    return True
+
+
+def key(home, uid, name):
+    """The artifact's stored key, or PageError when it is damaged. Reads create nothing."""
+    _check_name(name)
+    folder = os.path.join(home, "tapglass", "artifacts", "a.%d.%s" % (uid, name))
+    _check_dir(folder, create=False)
+    return _meta(folder, name)
+
+
+def version_path(home, uid, name, n):
+    """Version n's file path, or PageError when the artifact is damaged."""
+    _check_name(name)
+    folder = os.path.join(home, "tapglass", "artifacts", "a.%d.%s" % (uid, name))
+    _check_dir(folder, create=False)
+    return os.path.join(folder, "v.%d.html" % n)
+
+
+def _state(folder, name):
+    """(damaged, date, version): date is the current version file's mtime, 0.0 when damaged."""
+    try:
+        _check_dir(folder, create=False)
+        _meta(folder, name)
+        n = _current(folder, name)
+        _read_version(folder, name, n)
+        return (False, os.lstat(os.path.join(folder, "v.%d.html" % n)).st_mtime, n)
+    except OSError:
+        return (True, 0.0, 0)
+    except core.PageError:
+        return (True, 0.0, 0)
+
+
+def artifacts(home, uid):
+    """The caller's artifacts as (name, damaged, date), newest information last-read; reads create nothing.
+
+    Only entries of artifacts/ named a.<uid>.<name> with a valid name count; anything else is ignored."""
+    folder_of = os.path.join(home, "tapglass", "artifacts")
+    try:
+        names = os.listdir(folder_of)
+    except OSError:
+        return []
+    found = []
+    head = "a.%d." % uid
+    for entry in names:
+        if not entry.startswith(head):
+            continue
+        name = entry[len(head):]
+        if not name_ok(name):
+            continue
+        folder = os.path.join(folder_of, entry)
+        damaged, date, _ = _state(folder, name)
+        found.append((name, damaged, date))
+    return found
+
+
+def count(home, uid):
+    """How many artifact folders the caller has, damaged ones included."""
+    return len(artifacts(home, uid))
+
+
 def read(home, uid, name, key):
     """The artifact's current version, or PageError. Reads create nothing."""
     _check_name(name)

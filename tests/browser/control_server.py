@@ -1,10 +1,12 @@
 """The real viewer, with exactly the named protections loosened. Only the negative controls use `loosen`."""
+import functools
 import os
 import socket
 import threading
 import time
 
 import server as S
+from tapglass import store
 from test_initdata import BOT_ID, PUB
 
 KEY = bytes(range(32))
@@ -16,7 +18,7 @@ def _target(handler):
 
 
 class Viewer:
-    """loosen: list of (target, where, old, new). target: shell|page|js; where: csp|body.
+    """loosen: list of (target, where, old, new). target: shell|page|js; where: csp|body|header.
     old=None appends `new` to the body. `applied` records which entries really changed something."""
 
     def __init__(self, home, loosen=()):
@@ -41,12 +43,20 @@ class Viewer:
                         viewer.applied.add(i)
                 S.Handler._send(handler, status, body, ctype, extra)
 
+            def send_header(handler, keyword, value):
+                for i, (target, where, old, new) in entries:
+                    if where == "header" and target == _target(handler) and (keyword, value) == old:
+                        value = new
+                        viewer.applied.add(i)
+                S.Handler.send_header(handler, keyword, value)
+
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         sock.listen(64)
         self.origin = "http://127.0.0.1:%d" % sock.getsockname()[1]
         self.cfg = S.Config(key=KEY, read_page=S.page_reader(home), allow=7, bot_id_reader=lambda: BOT_ID,
-                            public_key_hex=PUB, origin=self.origin, ts_login=None, clock=time.time)
+                            public_key_hex=PUB, origin=self.origin, ts_login=None, clock=time.time,
+                            read_artifact=functools.partial(store.read, home))
         self.srv = S.build_server(self.cfg, sock)
         self.srv.RequestHandlerClass = Loosened
         threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
