@@ -1,12 +1,12 @@
 """Tapglass page viewer server: ONE LOOPBACK-ONLY listener = one origin.
 
   GET /launch (shell page), GET /shell.js, POST /session, GET /app/page?t=TICKET
-  /session: the shell POSTs a signed launch token (v2 HMAC) plus Telegram initData; it gets a one-use,
-  60 s page ticket. /app/page serves the stored page once for that ticket, with a sandbox CSP
+  /session: the shell POSTs an artifact name and key plus Telegram initData; it gets a one-use,
+  60 s page ticket. /app/page serves the stored artifact once for that ticket, with a sandbox CSP
   (no allow-same-origin) that forbids all network access.
 
 Nothing here opens a port: build_server takes an ALREADY listening socket. Identity = validated
-Telegram initData (initdata.py) + a signed, short-lived launch token + one explicit allowlisted
+Telegram initData (initdata.py) + the artifact's name and key + one explicit allowlisted
 Telegram user id. The page is re-read from the store on every request, never cached, and the store
 is checked on every read (private dirs, plain regular file, sane size).
 """
@@ -17,11 +17,9 @@ import os
 import re
 import secrets
 import socket
-import stat
 import sys
 import threading
 import time
-from base64 import urlsafe_b64decode, urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -33,8 +31,7 @@ else:
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMITS = {
     "body_bytes_session": 9216, "socket_timeout_s": 5,
-    "launch_ttl_cap_s": 300, "launch_skew_s": 30,
-    "ticket_ttl_s": 60, "max_tickets": 64, "page_max": 262144, "audit_max": 200,
+    "ticket_ttl_s": 60, "max_tickets": 64, "audit_max": 200,
     "rate_max": 20, "rate_window_s": 10, "max_connections": 32,
     "deadline_s": 10, "reaper_interval_s": 0.25,
 }
@@ -61,117 +58,11 @@ def _is_hex(v, n):
     return isinstance(v, str) and len(v) == n and set(v) <= _HEXDIGITS
 
 
-class ReadError(Exception):
-    """A page could not be read. The reason is short ("store", "page_file") or None when simply absent."""
-
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
-
-
-def verify(key, token, now):
-    """Return the launch token's payload dict, or None. Never raises."""
-    try:
-        if not isinstance(key, bytes) or len(key) != 32 or not isinstance(token, str):
-            return None
-        try:
-            ver, p, sig = token.split(".")
-        except ValueError:
-            return None
-        if ver != "v2" or not p or not sig:
-            return None
-        try:
-            mac = hmac.new(key, ("v2." + p).encode("ascii"), hashlib.sha256).hexdigest()
-        except (UnicodeEncodeError, UnicodeDecodeError, ValueError):
-            return None
-        if not hmac.compare_digest(mac.encode("ascii"), sig.encode("utf-8", "strict")):
-            return None
-        try:
-            d = json.loads(urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-        except Exception:
-            return None
-        if not isinstance(d, dict) or set(d) != {"u", "p", "i", "e", "n"}:
-            return None
-        u, i, e = d["u"], d["i"], d["e"]
-        if not (_is_int(u) and u > 0 and _is_hex(d["p"], 32) and _is_int(i) and _is_int(e)
-                and 1 <= e - i <= LIMITS["launch_ttl_cap_s"] and _is_hex(d["n"], 16)):
-            return None
-        if e < now or i > now + LIMITS["launch_skew_s"]:
-            return None
-        return d
-    except Exception:
-        return None
-
-
-def page_reader(home):
-    """Return read_page(uid, page_id) -> bytes. On failure it raises ReadError("store"|"page_file"|None)."""
-    tap = os.path.join(home, "tapglass")
-    pages = os.path.join(tap, "pages")
-
-    def _check_dir(path):
-        try:
-            st = os.lstat(path)
-        except OSError:
-            raise ReadError(None) from None
-        if os.name == "posix":
-            ok = stat.S_ISDIR(st.st_mode) and os.getuid() == st.st_uid and stat.S_IMODE(st.st_mode) & 0o077 == 0
-        else:
-            ok = stat.S_ISDIR(st.st_mode) and not os.path.islink(path)
-        if not ok:
-            raise ReadError("store")
-
-    def read_page(uid, page_id):
-        path = os.path.join(pages, "p.%d.%s.html" % (uid, page_id))
-        for d in (tap, pages):
-            _check_dir(d)
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) \
-            | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
-        if os.name != "posix" and os.path.islink(path):
-            raise ReadError("page_file")
-        try:
-            fd = os.open(path, flags)
-        except FileNotFoundError:
-            raise ReadError(None) from None
-        except OSError:
-            raise ReadError("page_file") from None
-        try:
-            st = os.fstat(fd)
-            if os.name == "posix":
-                ok = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
-            else:
-                ok = stat.S_ISREG(st.st_mode)
-            if not ok or not 1 <= st.st_size <= LIMITS["page_max"]:
-                raise ReadError("page_file")
-            chunks = []
-            while True:
-                b = os.read(fd, 65536)
-                if not b:
-                    break
-                chunks.append(b)
-                if sum(len(c) for c in chunks) > LIMITS["page_max"]:
-                    raise ReadError("page_file")
-            return b"".join(chunks)
-        except ReadError:
-            raise
-        except OSError:
-            raise ReadError("page_file") from None
-        finally:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-    return read_page
-
-
 class Config:
-    def __init__(self, key, read_page, allow, bot_id_reader, public_key_hex, origin, ts_login, clock,
-                 read_artifact=None):
+    def __init__(self, key, read_artifact, allow, bot_id_reader, public_key_hex, origin, ts_login, clock):
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("key must be 32 bytes")
-        if not callable(read_page):
-            raise ValueError("read_page")
-        if read_artifact is not None and not callable(read_artifact):
+        if not callable(read_artifact):
             raise ValueError("read_artifact")
         if not _is_int(allow) or allow <= 0:
             raise ValueError("allow must be one positive Telegram user id")
@@ -179,15 +70,13 @@ class Config:
             raise ValueError("bot_id_reader and clock must be callables")
         if not isinstance(public_key_hex, str) or not public_key_hex:
             raise ValueError("ed25519 mode needs the public key")
-        self.key, self.read_page, self.allow = key, read_page, allow
-        self.read_artifact = read_artifact
+        self.key, self.read_artifact, self.allow = key, read_artifact, allow
         self.bot_id_reader, self.public_key_hex, self.ts_login = bot_id_reader, public_key_hex, ts_login
         self.origin = check_origin(origin)
         self.clock = clock
         self.audit = []                              # short reason strings, bounded
         self.lock = threading.Lock()
-        self.used = {}                               # launch nonce -> expiry
-        self.tickets = {}                            # ticket -> (uid, page_id, expiry)
+        self.tickets = {}                            # ticket -> (uid, name, key, expiry)
         self.rate = []                               # times of counted /session requests
 
     def note(self, reason):
@@ -406,24 +295,11 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             cfg.note("page_ticket")
             self._json(404, {"error": "not_found"}); return
-        if len(hit) == 4:                        # an artifact ticket: (uid, name, key, expiry)
-            uid, name, key, _ = hit
-            try:
-                body = cfg.read_artifact(uid, name, key)
-            except Exception as e:
-                reason = getattr(e, "reason", None)
-                if reason:
-                    cfg.note(reason)
-                self._json(404, {"error": "gone"}); return
-        else:                                    # the one-time launch path: (uid, page_id, expiry)
-            uid, pid, _ = hit
-            try:
-                body = cfg.read_page(uid, pid)
-            except Exception as e:
-                reason = getattr(e, "reason", None)
-                if reason:
-                    cfg.note(reason)
-                self._json(404, {"error": "gone"}); return
+        uid, name, key, _ = hit
+        try:
+            body = cfg.read_artifact(uid, name, key)
+        except Exception:
+            self._json(404, {"error": "gone"}); return
         self._send(200, body, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_APP})
 
     def _session(self):
@@ -432,9 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         if obj is None:
             return
         keys = set(obj)
-        if keys == {"launch", "init_data"} and isinstance(obj["launch"], str) and isinstance(obj["init_data"], str):
-            return self._session_launch(obj)
-        if (cfg.read_artifact is not None and keys == {"name", "key", "init_data"}
+        if (keys == {"name", "key", "init_data"}
                 and all(isinstance(obj[k], str) for k in keys)
                 and _ARTIFACT_NAME.fullmatch(obj["name"]) is not None and _is_hex(obj["key"], 32)):
             return self._session_artifact(obj)
@@ -457,10 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401, {"error": "not_allowlisted"})
         try:
             cfg.read_artifact(v, obj["name"], obj["key"])
-        except Exception as e:
-            reason = getattr(e, "reason", None)
-            if reason:
-                cfg.note(reason)
+        except Exception:
             return self._json(404, {"error": "gone"})
         ticket = None
         with cfg.lock:
@@ -476,57 +347,6 @@ class Handler(BaseHTTPRequestHandler):
         if outcome is not None:
             cfg.note(outcome[0])
             return self._json(outcome[1], outcome[2])
-        self._json(200, {"page": ticket})
-
-    def _session_launch(self, obj):
-        cfg = self.server.cfg
-        now = cfg.clock()
-        lt = verify(cfg.key, obj["launch"], now)
-        if lt is None:
-            cfg.note("bad_launch")
-            return self._json(401, {"error": "bad_launch"})
-        try:
-            bot_id = cfg.bot_id_reader()
-        except RuntimeError:
-            cfg.note("bot_id")
-            return self._json(503, {"error": "not_ready"})
-        ok, v = initdata.check_ed25519(obj["init_data"], bot_id, cfg.public_key_hex, cfg.clock())
-        if not ok:
-            cfg.note("init_" + v)
-            return self._json(401, {"error": "init_" + v})
-        if v != lt["u"]:
-            cfg.note("user_mismatch")
-            return self._json(401, {"error": "user_mismatch"})
-        if v != cfg.allow:
-            cfg.note("not_allowlisted")
-            return self._json(401, {"error": "not_allowlisted"})
-        with cfg.lock:
-            now = cfg.clock()
-            for n in [n for n, e in cfg.used.items() if e < now]:
-                del cfg.used[n]
-            for t in [t for t, s in cfg.tickets.items() if now >= s[-1]]:
-                del cfg.tickets[t]
-            if lt["e"] < now:
-                outcome = ("bad_launch", 401, {"error": "bad_launch"})
-            elif lt["n"] in cfg.used:
-                outcome = ("launch_reused", 401, {"error": "launch_reused"})
-            elif len(cfg.tickets) >= LIMITS["max_tickets"]:
-                outcome = ("ticket_cap", 503, {"error": "busy"})
-            else:
-                outcome = None
-                cfg.used[lt["n"]] = lt["e"]
-                ticket = secrets.token_urlsafe(32)
-                cfg.tickets[ticket] = (v, lt["p"], now + LIMITS["ticket_ttl_s"])
-        if outcome is not None:
-            cfg.note(outcome[0])
-            return self._json(outcome[1], outcome[2])
-        try:
-            page = cfg.read_page(v, lt["p"])
-        except Exception as e:
-            reason = getattr(e, "reason", None)
-            if reason:
-                cfg.note(reason)
-            return self._json(404, {"error": "gone"})
         self._json(200, {"page": ticket})
 
 

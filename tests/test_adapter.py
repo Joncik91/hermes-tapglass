@@ -281,12 +281,13 @@ class B(Base):
         for factory in ctx.handlers:
             factory(types.SimpleNamespace(bot=types.SimpleNamespace(id=BOT_ID)), None)
         self.assertIs(self.run_(adapter.connect()), True)
-        pid = plugin_core.store_page(self.home, "<p>from A</p>", uid=7)
-        token = plugin_core.mint(plugin_core.process_key(), 7, pid, int(time.time()), 120)
+        store = importlib.import_module(plugin_core.__name__.rsplit(".", 1)[0] + ".store")
+        store.save(self.home, 7, "page", "<p>from A</p>")
+        artifact_key = store.key(self.home, 7, "page")
         init = sign_ed(fields(auth_date=int(time.time()) - 5, user={"id": 7, "first_name": "T"}))
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            conn.request("POST", "/session", body=json.dumps({"launch": token, "init_data": init}),
+            conn.request("POST", "/session", body=json.dumps({"name": "page", "key": artifact_key, "init_data": init}),
                          headers={"Content-Type": "application/json"})
             r = conn.getresponse()
             body = json.loads(r.read())

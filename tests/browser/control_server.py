@@ -54,7 +54,7 @@ class Viewer:
         sock.bind(("127.0.0.1", 0))
         sock.listen(64)
         self.origin = "http://127.0.0.1:%d" % sock.getsockname()[1]
-        self.cfg = S.Config(key=KEY, read_page=S.page_reader(home), allow=7, bot_id_reader=lambda: BOT_ID,
+        self.cfg = S.Config(key=KEY, allow=7, bot_id_reader=lambda: BOT_ID,
                             public_key_hex=PUB, origin=self.origin, ts_login=None, clock=time.time,
                             read_artifact=functools.partial(store.read, home))
         self.srv = S.build_server(self.cfg, sock)

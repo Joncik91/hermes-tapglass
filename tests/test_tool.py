@@ -34,7 +34,6 @@ SENT = 'Button sent for "%s". It keeps working.'
 ARGS = ("Give name (1 to 40 characters: a-z, 0-9 and -, for example trip-plan) and html, the complete self-contained "
         "HTML page.")
 DAMAGED = '"%s" is damaged: send /tapglass delete %s'
-OLD_PATTERN = r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}"
 NEW_PATTERN = r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"
 OFF = "Page stored, but the viewer is not answering (%s), so no button was sent. Send /tapglass on, or see the README."
 NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
@@ -194,9 +193,15 @@ class P(L):
 
     def test_B2_the_button_is_never_removed(self):
         self.start()
+
+        async def pending():
+            await asyncio.sleep(0.2)
+            return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+        before = self.on_x(pending())
         self.assertIs(self.tool()["ok"], True)
-        time.sleep(0.2)
-        self.assertEqual((len(self.bot.sent), set(self.plugin._tasks), self.bot.deleted), (1, set(), []))
+        new = [t for t in self.on_x(pending()) if t not in before]
+        self.assertEqual((len(self.bot.sent), new, self.bot.deleted), (1, [], []))
 
     def test_B3_the_link_works_after_a_restart(self):
         self.start()
@@ -406,8 +411,8 @@ class P(L):
         seen = records.getvalue() + errors.getvalue()
         for secret in (key, "launch?a=", "SECRET-PAGE", "Traceback"):
             self.assertNotIn(secret, seen)
-        self.assertEqual(self.ctx.patterns, [OLD_PATTERN, NEW_PATTERN])
-        self.assertTrue(re.search(self.ctx.patterns[1], "button " + url))
+        self.assertEqual(self.ctx.patterns, [NEW_PATTERN])
+        self.assertTrue(re.search(self.ctx.patterns[0], "button " + url))
 
     def test_B4_the_tool_takes_only_name_and_html(self):
         self.start()
@@ -450,9 +455,38 @@ class P(L):
             pass                                                  # damaged, still counted
         os.mkdir(os.path.join(self.artifacts(), "a.7.Costs"), 0o700)
         store.save(self.home, 8, "theirs", "<p>8</p>")
-        for n in range(7):
-            self.core.store_page(self.home, "<p>old %d</p>" % n, uid=7)
+        self.old_pages(range(7))
         self.assertEqual(self.command("status"), "Viewer on, 2 pages stored.")
+
+    def old_pages(self, numbers):
+        """Page files as 0.3.0 wrote them; returns name -> bytes of everything in pages/."""
+        pages = os.path.join(self.home, "tapglass", "pages")
+        for folder in (os.path.dirname(pages), pages):
+            if not os.path.isdir(folder):
+                os.mkdir(folder, 0o700)
+        for n in numbers:
+            with open(os.path.join(pages, "p.7.%032x.html" % n), "w") as f:
+                f.write("<p>old %d</p>" % n)
+        return self.pages_now()
+
+    def pages_now(self):
+        pages = os.path.join(self.home, "tapglass", "pages")
+        found = {}
+        for name in os.listdir(pages):
+            with open(os.path.join(pages, name), "rb") as f:
+                found[name] = f.read()
+        return found
+
+    def test_D3_the_old_page_files_are_left_alone(self):
+        self.start()
+        before = self.old_pages(range(3))
+        month_and_more = time.time() - 40 * 86400
+        os.utime(os.path.join(self.home, "tapglass", "pages", "p.7.%032x.html" % 0), (month_and_more,) * 2)
+        self.assertIs(self.tool("<p>new</p>")["ok"], True)
+        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>new</p>")
+        self.assertEqual(self.command("status"), "Viewer on, 1 pages stored.")
+        self.assertEqual(self.pages_now(), before)
+        self.assertEqual(len(before), 3)
 
 for _name in [n for n in dir(L) if n.startswith("test_L")]:        # inherit the fixture, not the L tests
     setattr(P, _name, None)

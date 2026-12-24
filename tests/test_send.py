@@ -1,4 +1,4 @@
-"""The button goes out on the bot's own event loop, whichever loop asks (L1-L4).
+"""The button goes out on the bot's own event loop, whichever loop asks (L1, L3-L5).
 Our open bug: tools run on a worker thread's loop, and the bot's HTTP client belongs to the gateway loop.
 Real path: L1 with a real Bot runs in the `hermes` set (needs python-telegram-bot); here the bot is a stand-in that,
 like the real one, fails when it is used from another loop."""
@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_adapter import Base  # noqa: E402
 
-URL = "https://pages.example/launch?lt=x"
+URL = "https://pages.example/launch?a=page&k=" + "0" * 32
 NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass in a moment."
 
 
@@ -91,32 +91,20 @@ class L(Base):
         self.assertIsNone(self.run_(self.plugin.send_button(7, URL, "Open")))
         self.check_one_send_on_x()
 
-    def test_L2_the_button_is_removed_on_the_bot_loop(self):
+    def test_L5_nothing_is_scheduled_after_a_button(self):
         self.connect_telegram()
-        y = asyncio.new_event_loop()
-        self.assertIsNone(y.run_until_complete(self.plugin.send_button(7, URL, "Open", ttl=1)))
-        y.close()
-        self.assertTrue(self.bot.gone.wait(5), "no deleteMessage")
-        self.assertEqual(self.bot.deleted, [(self.thread.ident, 7, 11)])
-        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.2), self.x).result(5)     # let done callbacks run
-        self.assertEqual(len(self.plugin._tasks), 0, "a finished button is still held")
 
-    def test_L5_a_lasting_button_is_never_scheduled_for_removal(self):
-        self.connect_telegram()
-        __import__(self.plugin.__name__ + ".tapglass.core")
-        core = sys.modules[self.plugin.__name__ + ".tapglass.core"]
-        real, scheduled = core._expire, []
+        async def pending():
+            await asyncio.sleep(0.2)
+            return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
 
-        def expire(*args):
-            scheduled.append(args[-1])
-            return real(*args)
+        def on_x():
+            return asyncio.run_coroutine_threadsafe(pending(), self.x).result(5)
 
-        core._expire = expire
-        self.assertIsNone(self.run_(self.plugin.send_button(7, URL, "Open", ttl=None)))
-        self.assertEqual(scheduled, [], "a removal is scheduled")
+        before = on_x()
+        self.assertIsNone(self.run_(self.plugin.send_button(7, URL, "Open")))
         self.check_one_send_on_x()
-        self.assertEqual(len(self.plugin._tasks), 0, "a removal is scheduled")
-        asyncio.run_coroutine_threadsafe(asyncio.sleep(1.5), self.x).result(5)
+        self.assertEqual([t for t in on_x() if t not in before], [], "a removal is scheduled")
         self.assertEqual(self.bot.deleted, [])
 
     def test_L3_a_caller_on_the_bot_loop_does_not_deadlock(self):
