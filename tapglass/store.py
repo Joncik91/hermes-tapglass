@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import threading
 import time
@@ -406,6 +407,111 @@ def artifacts(home, uid):
 def count(home, uid):
     """How many artifact folders the caller has, damaged ones included."""
     return len(artifacts(home, uid))
+
+
+def versions(home, uid, name):
+    """(entries, current n): entries are (n, mtime) of the readable version files, ordered by
+    version number descending; a version that is not a readable page is left out.
+    PageError when the artifact is damaged. Reads create nothing."""
+    folder = _open_folder(home, uid, name)
+    _meta(folder, name)
+    current = _current(folder, name)
+    _read_version(folder, name, current)
+    entries = []
+    for entry in os.listdir(folder):
+        m = _VERSION.fullmatch(entry)
+        if m is None:
+            continue
+        n = int(m.group(1))
+        path = os.path.join(folder, entry)
+        try:
+            _safe_read(path, core.PAGE_MAX)
+            when = os.lstat(path).st_mtime
+        except (core.PageError, OSError):
+            continue
+        entries.append((n, when))
+    entries.sort(key=lambda item: -item[0])
+    return entries, current
+
+
+def restore(home, uid, name, n):
+    """Version n's bytes as a new version: (new_n, whether it already was the current text).
+
+    Version n is read first, then written under the lock, so nothing is lost and "newest wins" stays true."""
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise core.PageError("no version")
+    folder = _open_folder(home, uid, name)
+    tmp_file = None
+    with _LOCK:
+        try:
+            try:
+                _check_dir(folder, create=False)
+            except core.PageError:
+                raise _damaged(name) from None
+            _meta(folder, name)
+            current = _current(folder, name)
+            try:
+                data = _safe_read(os.path.join(folder, "v.%d.html" % n), core.PAGE_MAX)
+            except core.PageError:
+                raise core.PageError("no version") from None
+            if data == _read_version(folder, name, current):
+                _trim(folder, current)
+                _sweep(folder)
+                return (current, True)
+            tmp_file = os.path.join(folder, ".tmp." + secrets.token_hex(8))
+            _write_private(tmp_file, data)
+            os.replace(tmp_file, os.path.join(folder, "v.%d.html" % (current + 1)))
+            tmp_file = None
+            m = current + 1
+            _trim(folder, m)
+            _sweep(folder)
+            return (m, False)
+        except OSError as e:
+            raise core.PageError(type(e).__name__) from None
+        finally:
+            if tmp_file is not None:
+                core._unlink_quietly(tmp_file)
+
+
+def _remove_entry(path):
+    """Remove a file, link or tree at path without ever following a link at path itself."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def delete(home, uid, name):
+    """Take the artifact away: rename its folder into artifacts/ as .tmp.<hex>, then remove it,
+    never following a link at the top. Returns (how many v.<n>.html entries it had, the path left
+    when the removal failed). The rename alone frees the name and kills the buttons;
+    a failing rename raises OSError."""
+    folder = None
+    count = 0
+    with _LOCK:
+        folder = _locate(home, uid, name)
+        try:
+            st = os.lstat(folder)
+        except OSError:
+            raise core.PageError("absent") from None
+        if stat.S_ISDIR(st.st_mode) and not os.path.islink(folder):
+            try:
+                count = sum(1 for e in os.listdir(folder) if _VERSION.fullmatch(e) is not None)
+            except OSError:
+                count = 0
+        tmp = os.path.join(os.path.dirname(folder), ".tmp." + secrets.token_hex(8))
+        os.rename(folder, tmp)
+        try:
+            _remove_entry(tmp)
+            leftover = None
+        except OSError:
+            leftover = tmp
+        _sweep(os.path.dirname(folder))
+    return (count, leftover)
 
 
 def read(home, uid, name, key):

@@ -77,5 +77,10 @@ def check_caller(cfg, platform, chat_type, chat_id, user_id):
     return uid, None
 
 
-def _markup(bot_module, url, text):
-    return bot_module.InlineKeyboardMarkup([[bot_module.InlineKeyboardButton(text, web_app=bot_module.WebAppInfo(url=url))]])
+def _markup(bot_module, url, text, rows=None):
+    """One keyboard: a row per entry of rows, one button a row; rows defaults to the single (url, text) button."""
+    if rows is None:
+        rows = [(url, text)]
+    return bot_module.InlineKeyboardMarkup(
+        [[bot_module.InlineKeyboardButton(label, web_app=bot_module.WebAppInfo(url=row_url))]
+         for row_url, label in rows])

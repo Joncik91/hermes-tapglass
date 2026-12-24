@@ -1,5 +1,6 @@
 """Tapglass Hermes plugin: an always-on viewer for pages the agent hands over, opened from a Telegram button."""
 import asyncio
+import datetime
 import errno
 import hashlib
 import hmac
@@ -7,6 +8,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sys
@@ -31,7 +33,18 @@ _SAME = '"%s" already shows that text, as version %d.'
 _CURRENT = '"%s" is at version %d. The button in this chat opens it. Its file, to read before changing it: %s'
 _UNKNOWN_NAME = 'No page is named "%s". Stored: %s.'
 _MORE_NAMES = " and %d more"
-_USAGE = "Usage: /tapglass [on|off|status|setup|app PORT]."
+_USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]."
+_RESTORE_USAGE = "Usage: /tapglass restore NAME [VERSION]."
+_NO_VERSION = '"%s" has no version %s.'
+_RESTORED = '"%s": version %d is back, as version %d.'
+_DELETED = 'Deleted "%s" and its %d versions. Its old buttons no longer open anything.'
+_DELETED_PART = ('"%s" is off the list and its old buttons no longer open anything, but some of its files could not '
+                 "be removed: %s")
+_NOT_DELETED = '"%s" could not be deleted (%s). Nothing changed.'
+_LIST_LINE = "%s, version %d, %s"
+_VERSION_LINE = "%d, %s"
+_LISTED = "List sent."
+_LISTED_MORE = " No button for: %s. Send /tapglass open NAME, or delete NAME for a damaged one."
 _APP_USAGE = "Usage: /tapglass app PORT, the local port (1 to 65535) your app listens on."
 _STATUS_UNPAIRED = "Viewer off. Missing: allow is not set. Send /tapglass setup."
 _APP_OK = ("App button sent. It stays in this chat: tapping it opens the app for as long as the app runs and "
@@ -219,7 +232,9 @@ async def _tool(args, **_):
     if "html" not in args:
         try:
             found, listing, damaged = await asyncio.to_thread(_look, store, uid, name)
-        except core.PageError:
+        except core.PageError as e:
+            if "refusing unsafe store directory" in str(e):
+                return _reply(False, str(e))
             found, damaged = None, True
         if found is None:
             if damaged:
@@ -465,6 +480,130 @@ async def _setup(uid):
     return head + "\n" + _blocked(step)
 
 
+def _date_text(when):
+    """A version's date as the store shows it: UTC, like 2026-12-22."""
+    return datetime.datetime.fromtimestamp(when, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _rows_for(home, uid, origin, names):
+    """(lines, rows) for the list message: one LIST_LINE and one (url, name) per artifact, read in a thread."""
+    from .tapglass import store
+
+    lines, rows = [], []
+    for name in names:
+        n, path = store.current(home, uid, name)
+        artifact_key = store.key(home, uid, name)
+        when = os.lstat(path).st_mtime
+        lines.append(_LIST_LINE % (name, n, _date_text(when)))
+        rows.append(("%s/launch?a=%s&k=%s" % (origin, name, artifact_key), name))
+    return "\n".join(lines), rows
+
+
+async def _list_reply(uid):
+    """/tapglass list: one message with a line and a button per artifact, at most 10, newest first."""
+    from .tapglass import store
+    from .viewer import adapter
+
+    listing = await asyncio.to_thread(store.artifacts, _HOME, uid)
+    if not listing:
+        return _NONE
+    good = sorted(((name, date) for name, damaged, date in listing if not damaged),
+                  key=lambda item: (-item[1], item[0]))
+    if not good:
+        return (_LISTED_MORE % _names_line(listing))[1:]
+    names = [name for name, _ in good[:10]]
+    sent_names = set(names)
+    missing = [item for item in listing if item[0] not in sent_names]
+    reason = await _viewer_reason()
+    if reason is not None:
+        return _OFF % reason
+    instance = adapter.latest()
+    text, rows = await asyncio.to_thread(_rows_for, _HOME, uid, instance.origin, names)
+    try:
+        answer = await send_buttons(uid, text, rows)
+    except Exception as e:
+        log.warning("tapglass: list send failed (%s)", type(e).__name__)
+        return _UNKNOWN % type(e).__name__
+    if answer is not None:
+        return answer
+    if not missing:
+        return _LISTED
+    return _LISTED + _LISTED_MORE % _names_line(missing)
+
+
+async def _versions_reply(uid, name):
+    """/tapglass restore NAME: the readable versions, at most 10 lines, then ` and %d more`."""
+    from .tapglass import store
+
+    entries, current = await asyncio.to_thread(store.versions, _HOME, uid, name)
+    lines = []
+    for n, when in entries[:10]:
+        line = _VERSION_LINE % (n, _date_text(when))
+        if n == current:
+            line += " (current)"
+        lines.append(line)
+    reply = "\n".join(lines)
+    if len(entries) > 10:
+        reply += _MORE_NAMES % (len(entries) - 10)
+    return reply
+
+
+async def _restore_reply(uid, name, given):
+    """/tapglass restore NAME N: version N's text back as a new version. Only replies."""
+    from .tapglass import core, store
+
+    if len(given) > 19 or re.fullmatch(r"[1-9][0-9]*", given) is None:
+        return _NO_VERSION % (name, given[:40])
+    n = int(given)
+    try:
+        m, same = await asyncio.to_thread(store.restore, _HOME, uid, name, n)
+    except core.PageError as e:
+        if str(e) == "no version":
+            return _NO_VERSION % (name, given[:40])
+        return str(e)
+    if same:
+        return _SAME % (name, m)
+    return _RESTORED % (name, n, m)
+
+
+async def _subcommand(uid, verb, rest):
+    """/tapglass list, open NAME, restore NAME [N], delete NAME, checked in the written order."""
+    from .tapglass import core, store
+
+    if verb == "restore":
+        if not 1 <= len(rest) <= 2 or (len(rest) == 2 and re.fullmatch(r"[1-9][0-9]*", rest[1]) is None):
+            return _RESTORE_USAGE
+    elif verb == "list":
+        if rest:
+            return _USAGE
+        return await _list_reply(uid)
+    elif len(rest) != 1:
+        return _USAGE
+    name = rest[0].lower()
+    listing = await asyncio.to_thread(store.artifacts, _HOME, uid)
+    if not store.name_ok(name) or not any(stored == name for stored, _, _ in listing):
+        return _UNKNOWN_NAME % (name[:40], _names_line(listing))
+    if verb == "delete":
+        try:
+            versions, leftover = await asyncio.to_thread(store.delete, _HOME, uid, name)
+        except core.PageError:
+            listing = await asyncio.to_thread(store.artifacts, _HOME, uid)
+            return _UNKNOWN_NAME % (name[:40], _names_line(listing))
+        except OSError as e:
+            return _NOT_DELETED % (name, type(e).__name__)
+        if leftover is not None:
+            return _DELETED_PART % (name, leftover)
+        return _DELETED % (name, versions)
+    if any(stored == name and damaged for stored, damaged, _ in listing):
+        return store.DAMAGED % (name, name)
+    if verb == "open":
+        sent = await _deliver(uid, name)
+        return _SENT % name if sent["ok"] else sent["result"]
+    if len(rest) == 1:
+        return await _versions_reply(uid, name)
+    return await _restore_reply(uid, name, rest[1])
+
+
 async def _command(raw_args, *, source=None, **_):
     """/tapglass, /tapglass on|off|status."""
     from .tapglass import core, store, tsdiscover
@@ -493,12 +632,14 @@ async def _command(raw_args, *, source=None, **_):
                 and 1 <= int(parts[1]) <= 65535:
             return (await _app_button(uid, int(parts[1])))["result"]
         return _APP_USAGE
+    if parts and parts[0] in ("list", "open", "restore", "delete"):
+        return await _subcommand(uid, parts[0], parts[1:])
     if arg == "":
         good = [(name, date) for name, damaged, date in
                 (await asyncio.to_thread(store.artifacts, _HOME, uid)) if not damaged]
         if not good:
             return _NONE
-        newest = max(good, key=lambda item: (item[1], item[0]))[0]
+        newest = sorted(good, key=lambda item: (-item[1], item[0]))[0][0]
         sent = await _deliver(uid, newest)
         return _SENT % newest if sent["ok"] else sent["result"]
     if arg == "off":
@@ -604,7 +745,8 @@ def register(ctx):
                 "parameters": {"type": "object",
                                "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}},
                                "required": ["port"], "additionalProperties": False}})
-    ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status|setup|app PORT]")
+    ctx.register_command("tapglass", handler=_command,
+                         args_hint="[list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]")
 
 
 async def _send_and_schedule(bot, chat_id, url, text):
@@ -632,6 +774,39 @@ async def send_button(chat_id, url, text):
         caller_loop = None
 
     coro = _send_and_schedule(bot, chat_id, url, text)
+    if caller_loop is bot_loop:
+        await coro
+    else:
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, bot_loop))
+    return None
+
+
+async def _send_rows(bot, chat_id, text, rows):
+    """Send one message with a row of buttons per entry of rows, on the bot's loop."""
+    import telegram
+
+    from .tapglass import core
+
+    await bot.send_message(chat_id=chat_id, text=text,
+                           reply_markup=core._markup(telegram, None, text, rows=rows))
+
+
+async def send_buttons(chat_id, text, rows):
+    """Send the list message on the bot's own event loop; rows is a list of (url, label), one button a row.
+    None when sent, else the text to answer with."""
+    bound = _bound
+    if bound is None:
+        return _NOT_CONNECTED
+    bot, bot_loop = bound
+    if not bot_loop.is_running():
+        return _NOT_CONNECTED
+
+    try:
+        caller_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        caller_loop = None
+
+    coro = _send_rows(bot, chat_id, text, rows)
     if caller_loop is bot_loop:
         await coro
     else:
