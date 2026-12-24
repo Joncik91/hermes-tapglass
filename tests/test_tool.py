@@ -440,7 +440,8 @@ class P(L):
         self.assertEqual(sorted(parameters["properties"]), ["html", "name"])
         self.assertEqual([parameters["properties"][p]["type"] for p in ("name", "html")], ["string", "string"])
         self.assertEqual((parameters["type"], sorted(parameters["required"]), parameters["additionalProperties"]),
-                         ("object", ["html", "name"], False))
+                         ("object", ["name"], False))
+        self.assertIn("name alone", schema["description"])
         for words in ("artifact", "dashboard", "tracker", "same name", "cannot save what the user types",
                       "for a new page pick a name that is not in use"):
             self.assertIn(words, schema["description"])
@@ -487,6 +488,106 @@ class P(L):
         self.assertEqual(self.command("status"), "Viewer on, 1 pages stored.")
         self.assertEqual(self.pages_now(), before)
         self.assertEqual(len(before), 3)
+
+    FULL = ("Not saved: 100 pages are stored, the limit. The user can remove one with /tapglass delete NAME.")
+    CURRENT = ('"%s" is at version %d. The button in this chat opens it. Its file, to read before changing it: %s')
+
+    def test_E3_the_hundred_and_first_name_is_refused(self):
+        self.start()
+        store = self.store()
+        for n in range(99):
+            store.save(self.home, 7, "p%d" % n, "<p>%d</p>" % n)
+        with open(self.path("p0", 1), "w"):
+            pass                                                  # damaged, still counted
+        store.save(self.home, 8, "theirs", "<p>8</p>")
+        self.assertIs(self.tool(name="p99")["ok"], True)          # another user's page does not count
+        self.bot.sent.clear()
+        before = self.stored()
+        self.assertEqual(self.tool(name="one-more"), {"ok": False, "result": self.FULL})
+        self.assertEqual((self.stored(), self.bot.sent), (before, []))
+        self.assertIs(self.tool("<p>new text</p>", name="p5")["ok"], True)
+        self.assertTrue(os.path.exists(self.path("p5", 2)))
+        self.assertEqual(len(os.listdir(self.artifacts())), 101)
+        self.assertEqual(store.save(self.home, 8, "more", "<p>8</p>"), 1)
+
+    def test_E4_the_same_text_writes_no_version(self):
+        self.start()
+        self.assertIs(self.tool("<p>same</p>")["ok"], True)
+        before = self.stored()
+        self.assertEqual(self.tool("<p>same</p>"),
+                         {"ok": True, "result": '"costs" already shows that text, as version 1.'})
+        self.assertEqual((self.stored(), len(self.bot.sent)), (before, 2))
+
+    def test_E5_the_name_alone_sends_the_button(self):
+        self.start()
+        store = self.store()
+        for n in range(1, 4):
+            store.save(self.home, 7, "costs", "<p>%d</p>" % n)
+        before = self.stored()
+        self.assertEqual(self.call({"name": "costs"}),
+                         {"ok": True, "result": self.CURRENT % ("costs", 3, self.path("costs", 3))})
+        self.assertEqual((self.stored(), len(self.bot.sent)), (before, 1))
+        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>3</p>")
+        with open(self.path("costs", 3), "w"):
+            pass
+        self.assertEqual(self.call({"name": "costs"}),
+                         {"ok": False, "result": DAMAGED % ("costs", "costs")})
+        self.assertEqual(len(self.bot.sent), 1)
+
+    def test_E6_an_unknown_name_lists_the_stored_ones(self):
+        self.start()
+        self.assertEqual(self.call({"name": "cost"}),
+                         {"ok": False, "result": 'No page is named "cost". Stored: none.'})
+        store = self.store()
+        store.save(self.home, 7, "costs", "<p>c</p>")
+        store.save(self.home, 7, "trip", "<p>t</p>")
+        self.age("costs", 1, 100)
+        self.assertEqual(self.call({"name": "cost"}),
+                         {"ok": False, "result": 'No page is named "cost". Stored: trip, costs.'})
+        self.assertEqual(self.bot.sent, [])
+
+    def test_E10_a_long_list_of_names_is_cut(self):
+        self.start()
+        store = self.store()
+        names = ["%s-%03d" % ("n" * 36, n) for n in range(100)]
+        for name in names:
+            store.save(self.home, 7, name, "<p>x</p>")
+        head = 'No page is named "cost". Stored: '
+        for damaged in (False, True):
+            with self.subTest(damaged=damaged):
+                if damaged:
+                    for name in names:
+                        with open(self.path(name, 1), "w"):
+                            pass
+                reply = self.call({"name": "cost"})
+                self.assertIs(reply["ok"], False)
+                text = reply["result"]
+                self.assertTrue(text.startswith(head) and text.endswith(" and 50 more."), text)
+                listed = text[len(head):-len(" and 50 more.")].split(", ")
+                self.assertEqual(len(listed), 50)
+                self.assertEqual(sum(entry.endswith(" (damaged)") for entry in listed), 50 if damaged else 0)
+                self.assertLessEqual(len(text), 4096)
+        self.assertEqual(self.bot.sent, [])
+
+    def test_S2a_the_command_reads_the_key_off_the_gateway_loop(self):
+        self.start()
+        store = self.store()
+        store.save(self.home, 7, "costs", "<p>c</p>")
+        real, threads = store.key, []
+
+        def key(*args):
+            threads.append(threading.get_ident())
+            return real(*args)
+
+        store.key = key
+        self.addCleanup(setattr, store, "key", real)
+
+        async def ident():
+            return threading.get_ident()
+
+        self.assertEqual(self.command(""), SENT % "costs")
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], self.on_x(ident()))
 
 for _name in [n for n in dir(L) if n.startswith("test_L")]:        # inherit the fixture, not the L tests
     setattr(P, _name, None)

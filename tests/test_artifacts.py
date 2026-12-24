@@ -358,9 +358,119 @@ class Store(Base):
         self.assertEqual(sorted(numbers.values()), list(range(1, 41)))
         folder = self.folder("shared")
         self.assertEqual(sorted(os.listdir(folder)),
-                         sorted(["artifact.json"] + ["v.%d.html" % n for n in range(1, 41)]))
+                         sorted(["artifact.json"] + ["v.%d.html" % n for n in range(31, 41)]))
         for text, n in numbers.items():
+            if n < 31:
+                continue
             self.assertEqual(self.content(os.path.join(folder, "v.%d.html" % n)), text.encode())
+
+
+class Keep(Base):
+    """S4: what a save removes, and S2a: the folder rule on the button path."""
+
+    def versions(self, name):
+        return sorted(int(n.split(".")[1]) for n in os.listdir(self.folder(name)) if n.startswith("v."))
+
+    def fill(self, store, count, name="costs"):
+        for n in range(1, count + 1):
+            self.assertEqual(store.save(self.home, 7, name, "<p>%d</p>" % n), n)
+
+    def test_E1_the_eleventh_version_removes_the_oldest(self):
+        store = self.store()
+        self.fill(store, 10)
+        info = os.path.join(self.folder("costs"), "artifact.json")
+        before = (self.content(info), os.stat(info).st_mtime_ns)
+        self.assertEqual(self.versions("costs"), list(range(1, 11)))
+        self.assertEqual(store.save(self.home, 7, "costs", "<p>11</p>"), 11)
+        self.assertEqual(self.versions("costs"), list(range(2, 12)))
+        self.assertEqual(store.read(self.home, 7, "costs", self.key("costs")), b"<p>11</p>")
+        self.assertEqual((self.content(info), os.stat(info).st_mtime_ns), before)
+
+    def test_E2_a_failed_removal_does_not_fail_the_save(self):
+        store = self.store()
+        self.fill(store, 10)
+        real_unlink, real_remove, failed = os.unlink, os.remove, []
+
+        def fails_once(real):
+            def call(path, *args, **kwargs):
+                if os.path.basename(os.fspath(path)) == "v.1.html" and not failed:
+                    failed.append(path)
+                    raise PermissionError(13, "no")
+                return real(path, *args, **kwargs)
+            return call
+
+        with mock.patch.multiple(os, unlink=fails_once(real_unlink), remove=fails_once(real_remove)):
+            self.assertEqual(store.save(self.home, 7, "costs", "<p>11</p>"), 11)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(self.versions("costs"), list(range(1, 12)))
+        self.assertEqual(store.save(self.home, 7, "costs", "<p>12</p>"), 12)
+        self.assertEqual(self.versions("costs"), list(range(3, 13)))
+
+    def test_E7_age_removes_nothing(self):
+        store = self.store()
+        store.save(self.home, 7, "old", "<p>old</p>")
+        key = self.key("old")
+        then = time.time() - 400 * 86400
+        for path in (os.path.join(self.folder("old"), "v.1.html"), os.path.join(self.folder("old"), "artifact.json"),
+                     self.folder("old")):
+            os.utime(path, (then, then))
+        for n in range(15):
+            store.save(self.home, 7, "other", "<p>%d</p>" % n)
+            store.save(self.home, 7, "new-%d" % n, "<p>x</p>")
+        self.assertEqual(store.read(self.home, 7, "old", key), b"<p>old</p>")
+
+    def test_E8_only_temp_entries_older_than_an_hour_go(self):
+        store = self.store()
+        store.save(self.home, 7, "costs", "<p>one</p>")
+        outside = os.path.join(self.tmp, "outside-dir")
+        os.mkdir(outside, 0o700)
+        self.write(os.path.join(outside, "keep"), b"KEEP")
+        old, young = time.time() - 7200, time.time() - 600
+        folder = self.folder("costs")
+        gone, kept = [], []
+
+        def age(path, when, into):
+            os.utime(path, (when, when), follow_symlinks=False)
+            into.append(path)
+
+        for letter, when, into in (("a", old, gone), ("b", young, kept)):
+            made = os.path.join(self.artifacts(), ".tmp." + letter * 16)
+            os.mkdir(made, 0o700)
+            self.write(os.path.join(made, "v.1.html"), b"x")
+            age(made, when, into)
+            written = os.path.join(folder, ".tmp." + letter * 16)
+            self.write(written, b"x")
+            age(written, when, into)
+        link_dir = os.path.join(self.artifacts(), ".tmp." + "c" * 16)
+        os.symlink(outside, link_dir)
+        age(link_dir, old, gone)
+        link_file = os.path.join(folder, ".tmp." + "d" * 16)
+        os.symlink(os.path.join(outside, "keep"), link_file)
+        age(link_file, old, gone)
+        notes = os.path.join(folder, "notes.txt")
+        self.write(notes, b"n")
+        age(notes, old, kept)
+        self.assertEqual(store.save(self.home, 7, "costs", "<p>two</p>"), 2)
+        self.assertEqual([p for p in gone if os.path.lexists(p)], [])
+        self.assertEqual([p for p in kept if not os.path.lexists(p)], [])
+        self.assertEqual(os.listdir(outside), ["keep"])
+        self.assertEqual(self.content(os.path.join(outside, "keep")), b"KEEP")
+
+    def test_S2a_the_button_path_refuses_an_unsafe_folder(self):
+        store = self.store()
+        for label, broken in (("open-artifact", lambda h: self.folder("costs", home=h)),
+                              ("open-artifacts", self.artifacts),
+                              ("open-tapglass", lambda h: os.path.join(h, "tapglass"))):
+            with self.subTest(label):
+                home = self.new_home(label)
+                store.save(home, 7, "costs", "<p>one</p>")
+                os.chmod(broken(home), 0o777)
+                for call in (lambda: store.key(home, 7, "costs"), lambda: store.version_path(home, 7, "costs", 1)):
+                    with self.assertRaises(core.PageError) as caught:
+                        call()
+                    if label == "open-artifact":
+                        self.assertEqual(str(caught.exception),
+                                         '"costs" is damaged: send /tapglass delete costs')
 
 
 class Viewer(Base):
