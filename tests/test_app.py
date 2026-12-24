@@ -46,8 +46,8 @@ APP_FUNNEL = ("No button: Funnel is on for this address. Tapglass sends buttons 
               "tailnet.")
 APP_STEP = "No button: %s. See docs/TROUBLESHOOTING.md."
 APP_USAGE = "Usage: /tapglass app PORT, the local port (1 to 65535) your app listens on."
-USAGE = "Usage: /tapglass [on|off|status|setup|app PORT]."
-ARGS_HINT = "[on|off|status|setup|app PORT]"
+USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]."
+ARGS_HINT = "[list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]"
 SENTENCE = ("Call it as soon as the app listens, before reading code or docs: it checks everything itself and its "
             "reply says what is missing.")
 APP_NOT_CONNECTED = "No button: Telegram is not connected yet. Ask again in a moment."
