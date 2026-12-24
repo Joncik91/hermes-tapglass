@@ -10,15 +10,25 @@ import re
 import secrets
 import stat
 import threading
+import time
 
 from . import core
 
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?\Z")
 _KEY = re.compile(r"[0-9a-f]{32}\Z")
 _VERSION = re.compile(r"v\.([1-9][0-9]{0,18})\.html\Z")
+_TEMP = re.compile(r"\.tmp\.[0-9a-f]{16}\Z")
 _META_MAX = 1024
 DAMAGED = '"%s" is damaged: send /tapglass delete %s'
+FULL = "Not saved: 100 pages are stored, the limit. The user can remove one with /tapglass delete NAME."
+_LIMIT = 100
+_KEEP = 10
+_HOUR = 3600
 _LOCK = threading.Lock()                 # the one lock over every write
+
+
+class StoreLimit(Exception):
+    """A new name was refused at the limit of 100. The message is the reply, literally."""
 
 
 def _damaged(name):
@@ -149,8 +159,8 @@ def _check_name(name):
         raise core.PageError("bad artifact name")
 
 
-def save(home, uid, name, html):
-    """Store html as the next version of the artifact and return the new version number."""
+def _prepare(name, html):
+    """The checks save makes before any path is built: the name and the text."""
     _check_name(name)
     if not isinstance(html, str):
         raise core.PageError("page must be text")
@@ -160,6 +170,85 @@ def save(home, uid, name, html):
         raise core.PageError("page must be UTF-8 text") from None
     if not 1 <= len(data) <= core.PAGE_MAX:
         raise core.PageError("page size out of range")
+    return data
+
+
+def _count_entries(artifacts, uid):
+    """How many entries of artifacts/ are the calling user's artifacts, damaged ones included.
+
+    Only entries named a.<uid>.<name> with a valid name count; anything else is ignored."""
+    try:
+        entries = os.listdir(artifacts)
+    except OSError:
+        return 0
+    head = "a.%d." % uid
+    return sum(1 for e in entries if e.startswith(head) and name_ok(e[len(head):]))
+
+
+def _trim(folder, n):
+    """Remove versions beyond the newest 10; a failure here never fails the save."""
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for entry in entries:
+        m = _VERSION.fullmatch(entry)
+        if m is not None and int(m.group(1)) <= n - _KEEP:
+            core._unlink_quietly(os.path.join(folder, entry))
+
+
+def _remove_tree(path):
+    """Remove a directory tree without ever following a link."""
+    try:
+        names = os.listdir(path)
+    except OSError:
+        core._unlink_quietly(path)
+        return
+    for entry in names:
+        child = os.path.join(path, entry)
+        try:
+            st = os.lstat(child)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            _remove_tree(child)
+        else:
+            core._unlink_quietly(child)
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def _sweep(directory):
+    """Remove temp entries older than one hour; a failure here never fails the save."""
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        if _TEMP.fullmatch(entry) is None:
+            continue
+        path = os.path.join(directory, entry)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if now - st.st_mtime < _HOUR:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            _remove_tree(path)
+        else:
+            core._unlink_quietly(path)
+
+
+def _store(home, uid, name, data, capped):
+    """The locked write: html becomes the next version; returns (version, whether the text was already current).
+
+    Everything is decided here, under the one lock: whether the name is new at the limit of 100
+    (when `capped`, which the tool path sets) and whether the text equals the current one.
+    So two concurrent calls cannot pass the limit or misreport."""
     tap = os.path.join(home, "tapglass")
     artifacts = os.path.join(tap, "artifacts")
     folder = os.path.join(artifacts, "a.%d.%s" % (uid, name))
@@ -170,11 +259,9 @@ def save(home, uid, name, html):
         tmp_file = None
         with _LOCK:
             try:
-                try:
-                    _check_dir(folder, create=False)
-                except core.PageError:
-                    if os.path.lexists(folder):
-                        raise _damaged(name) from None
+                if not os.path.lexists(folder):
+                    if capped and _count_entries(artifacts, uid) >= _LIMIT:
+                        raise StoreLimit(FULL)
                     tmp_dir = os.path.join(artifacts, ".tmp." + secrets.token_hex(8))
                     os.mkdir(tmp_dir, 0o700)
                     _write_private(os.path.join(tmp_dir, "artifact.json"),
@@ -182,15 +269,29 @@ def save(home, uid, name, html):
                     _write_private(os.path.join(tmp_dir, "v.1.html"), data)
                     os.rename(tmp_dir, folder)
                     tmp_dir = None
-                    return 1
-                stored_key = _meta(folder, name)
-                n = _current(folder, name) + 1
-                _read_version(folder, name, n - 1)
+                    _sweep(artifacts)
+                    return (1, False)
+                try:
+                    _check_dir(folder, create=False)
+                except core.PageError:
+                    raise _damaged(name) from None
+                _meta(folder, name)
+                n = _current(folder, name)
+                current = _read_version(folder, name, n)
+                if current == data:
+                    _trim(folder, n)
+                    _sweep(artifacts)
+                    _sweep(folder)
+                    return (n, True)
+                m = n + 1
                 tmp_file = os.path.join(folder, ".tmp." + secrets.token_hex(8))
                 _write_private(tmp_file, data)
-                os.replace(tmp_file, os.path.join(folder, "v.%d.html" % n))
+                os.replace(tmp_file, os.path.join(folder, "v.%d.html" % m))
                 tmp_file = None
-                return n
+                _trim(folder, m)
+                _sweep(artifacts)
+                _sweep(folder)
+                return (m, False)
             finally:
                 if tmp_file is not None:
                     core._unlink_quietly(tmp_file)
@@ -198,6 +299,20 @@ def save(home, uid, name, html):
                     _discard_dir(tmp_dir)
     except OSError as e:
         raise core.PageError(type(e).__name__) from None
+
+
+def save(home, uid, name, html):
+    """Store html as the next version of the artifact and return the new version number."""
+    data = _prepare(name, html)
+    return _store(home, uid, name, data, capped=False)[0]
+
+
+def put(home, uid, name, html):
+    """The tool's write: like save, and a new name is refused at the limit of 100 with FULL.
+
+    Returns (version, whether the text was already current)."""
+    data = _prepare(name, html)
+    return _store(home, uid, name, data, capped=True)
 
 
 def name_ok(name):
@@ -209,20 +324,46 @@ def name_ok(name):
     return True
 
 
+def _locate(home, uid, name):
+    """The folder path, with tap and artifacts checked as read() checks them. Reads create nothing."""
+    _check_name(name)
+    tap = os.path.join(home, "tapglass")
+    folder = os.path.join(tap, "artifacts", "a.%d.%s" % (uid, name))
+    _check_dir(tap, create=False)
+    _check_dir(os.path.join(tap, "artifacts"), create=False)
+    return folder
+
+
+def _open_folder(home, uid, name):
+    """The artifact's folder with its safety checks: a present but unsafe folder is damaged."""
+    folder = _locate(home, uid, name)
+    if os.path.lexists(folder):
+        try:
+            _check_dir(folder, create=False)
+        except core.PageError:
+            raise _damaged(name) from None
+    else:
+        _check_dir(folder, create=False)
+    return folder
+
+
 def key(home, uid, name):
     """The artifact's stored key, or PageError when it is damaged. Reads create nothing."""
-    _check_name(name)
-    folder = os.path.join(home, "tapglass", "artifacts", "a.%d.%s" % (uid, name))
-    _check_dir(folder, create=False)
-    return _meta(folder, name)
+    return _meta(_open_folder(home, uid, name), name)
 
 
 def version_path(home, uid, name, n):
     """Version n's file path, or PageError when the artifact is damaged."""
-    _check_name(name)
-    folder = os.path.join(home, "tapglass", "artifacts", "a.%d.%s" % (uid, name))
-    _check_dir(folder, create=False)
-    return os.path.join(folder, "v.%d.html" % n)
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise core.PageError("bad version number")
+    return os.path.join(_open_folder(home, uid, name), "v.%d.html" % n)
+
+
+def current(home, uid, name):
+    """(n, path) of the artifact's current version, or PageError when it is damaged. Reads create nothing."""
+    folder = _open_folder(home, uid, name)
+    n = _current(folder, name)
+    return n, os.path.join(folder, "v.%d.html" % n)
 
 
 def _state(folder, name):
@@ -269,21 +410,9 @@ def count(home, uid):
 
 def read(home, uid, name, key):
     """The artifact's current version, or PageError. Reads create nothing."""
-    _check_name(name)
     if not isinstance(key, str):
         raise core.PageError("bad artifact key")
-    tap = os.path.join(home, "tapglass")
-    artifacts = os.path.join(tap, "artifacts")
-    folder = os.path.join(artifacts, "a.%d.%s" % (uid, name))
-    _check_dir(tap, create=False)
-    _check_dir(artifacts, create=False)
-    if os.path.lexists(folder):
-        try:
-            _check_dir(folder, create=False)
-        except core.PageError:
-            raise _damaged(name) from None
-    else:
-        _check_dir(folder, create=False)
+    folder = _open_folder(home, uid, name)
     stored_key = _meta(folder, name)
     if not hmac.compare_digest(stored_key.encode("ascii"), key.encode("utf-8", "strict")):
         raise core.PageError("wrong artifact key")
