@@ -45,5 +45,95 @@ class Docs(unittest.TestCase):
                     self.assertIn("\n## " + heading + "\n", read(path))
 
 
+def flat(text):
+    return " ".join(text.split())
+
+
+def section(text, heading):
+    parts = text.split("\n## " + heading + "\n", 1)
+    return parts[1].split("\n## ", 1)[0] if len(parts) == 2 else ""
+
+
+def table(text):
+    return [[c.strip() for c in line.strip().strip("|").split("|")] for line in text.splitlines()
+            if line.startswith("|")]
+
+
+class Artifacts(unittest.TestCase):
+    def test_R1_usage_has_the_commands_the_limits_and_when_to_use_a_page(self):
+        page = read("docs/USAGE.md")
+        firsts = [row[0] for row in table(section(page, "Use"))]
+        for command in ("`/tapglass list`", "`/tapglass open NAME`", "`/tapglass restore NAME [N]`",
+                        "`/tapglass delete NAME`"):
+            with self.subTest(command):
+                self.assertIn(command, firsts)
+        limits = {row[0]: row[1] for row in table(section(page, "Limits and retention"))}
+        self.assertIn("100", limits["stored pages"])
+        self.assertIn("10 versions", limits["stored pages"])
+        self.assertIn("no time limit", limits["stored pages"])
+        self.assertIn("keeps working", limits["button"])
+        kinds = table(section(page, "Text, page or app?"))
+        self.assertTrue(any("keep" in row[0] and "`tapglass_page`" in row[1] for row in kinds), kinds)
+        self.assertFalse(any("something you keep using" in row[0] for row in kinds), kinds)
+
+    def test_R2_no_page_says_a_button_or_a_page_runs_out(self):
+        pages = ["README.md", "SECURITY.md"] + ["docs/" + n for n in sorted(os.listdir(os.path.join(ROOT, "docs")))]
+        for path in pages:
+            text = flat(read(path)).lower()
+            for words in ("works once", "5 minutes", "newest 100", "at most 30 days", "signs in once",
+                          "button expired", "launch token", "button token"):
+                with self.subTest(path=path, words=words):
+                    self.assertNotIn(words, text)
+
+    def test_R3_security_says_what_a_lasting_link_costs(self):
+        page = flat(read("SECURITY.md"))
+        for words in ("The link has no expiry", "delete the page", "`/tapglass off`", "replayed", "300 seconds",
+                      "take its port", "every button still in the chat", "`artifact.json`"):
+            with self.subTest(words):
+                self.assertIn(words, page)
+
+    def test_R4_maintenance_says_what_happens_to_the_old_and_the_new_store(self):
+        body = flat(section(read("docs/MAINTENANCE.md"), "Uninstall"))
+        for words in ("`tapglass/artifacts`", "kept", "`tapglass/pages`", "rm -r ~/.hermes/tapglass/pages"):
+            with self.subTest(words):
+                self.assertIn(words, flat(read("docs/MAINTENANCE.md")) if "pages" in words else body)
+
+    def test_R5_the_release_is_0_4_0_and_says_what_is_not_carried_over(self):
+        self.assertIn("\nversion: 0.4.0\n", read("plugin.yaml"))
+        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (unreleased)"))
+        for words in ("not carried over", "old buttons", "`/tapglass list`", "`/tapglass delete NAME`"):
+            with self.subTest(words):
+                self.assertIn(words, entry)
+        self.assertIn("0.4.0", read("README.md"))
+
+
+class Truth(unittest.TestCase):
+    """Review findings on S7: statements the product contradicts."""
+
+    def test_off_is_described_as_the_code_behaves(self):
+        body = flat(section(read("docs/USAGE.md"), "Turn it off"))
+        self.assertNotIn("restart the gateway", body)
+        self.assertNotIn("every button", body)
+        for words in ("page button", "`/tapglass on`", "after restarts", "app button", "cannot take back"):
+            with self.subTest(words):
+                self.assertIn(words, body)
+        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (unreleased)"))
+        self.assertNotIn("for all buttons", entry)
+
+    def test_the_button_is_named_after_the_page(self):
+        for path in ("docs/USAGE.md", "docs/INSTALL.md", "README.md"):
+            with self.subTest(path):
+                self.assertNotIn("**Open page**", read(path))
+        self.assertIn("**Open NAME**", read("docs/USAGE.md"))
+
+    def test_no_one_use_check_is_claimed_to_exist(self):
+        self.assertNotIn("Today the one-use", flat(read("SECURITY.md")))
+
+    def test_restore_and_list_are_described_as_they_work(self):
+        rows = {row[0]: row[1] for row in table(section(read("docs/USAGE.md"), "Use"))}
+        self.assertIn("new version", rows["`/tapglass restore NAME [N]`"])
+        self.assertIn("at most 10", rows["`/tapglass list`"])
+
+
 if __name__ == "__main__":
     unittest.main()

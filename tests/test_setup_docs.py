@@ -34,10 +34,10 @@ def rows(text):
 
 class SetupDocs(unittest.TestCase):
     def test_C28_version_changelog_and_readme(self):
-        self.assertIn("\nversion: 0.3.0\n", read("plugin.yaml"))
+        self.assertIn("\nversion: 0.4.0\n", read("plugin.yaml"))
         changelog = read("CHANGELOG.md")
         first = re.search(r"^## .*$", changelog, re.M).group(0)
-        self.assertEqual(first, "## 0.3.0 (2026-12-13)")
+        self.assertEqual(first, "## 0.4.0 (unreleased)")
         self.assertIn("\n## 0.1.0 (unreleased)\n", changelog)
         entry = changelog.split("## 0.2.0 (2026-12-12)", 1)[1].split("\n## ", 1)[0]
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M))).lower()
@@ -45,7 +45,7 @@ class SetupDocs(unittest.TestCase):
             with self.subTest(words):
                 self.assertIn(words, bullets.replace("`ts_login none`", "ts_login none"))
         readme = read("README.md")
-        self.assertIn("0.3.0", readme)
+        self.assertIn("0.4.0", readme)
         self.assertLessEqual(len(readme.splitlines()), 70)
         quick = readme.split("## Quick start", 1)[1].split("\n## ", 1)[0]
         self.assertEqual(sh_blocks(quick)[0], INSTALL_LINES)

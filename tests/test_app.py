@@ -752,7 +752,7 @@ class AppDocs(unittest.TestCase):
                                            "127.0.0.1", "tailscale serve --https=PORT off")),
                 ("SECURITY.md", "Apps", ("not sandboxed", "initData", "any device your tailnet admits",
                                          "cannot take back", "cookies", "Funnel",
-                                         "the viewer also needs a launch token")),
+                                         "the viewer also needs the page's link")),
                 ("SECURITY.md", "Tested", ("`tapglass_app`",))):
             body = flat(section(read(path), heading))
             for phrase in phrases:
@@ -770,11 +770,11 @@ class AppDocs(unittest.TestCase):
 
     def test_B5_the_version_and_changelog_name_the_new_tool(self):
         plugin = read("plugin.yaml")
-        self.assertIn("\nversion: 0.3.0\n", plugin)
+        self.assertIn("\nversion: 0.4.0\n", plugin)
         self.assertIn("tapglass_app", re.search(r"^description: (.*)$", plugin, re.M).group(1))
         changelog = read("CHANGELOG.md")
-        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (2026-12-13)")
-        for heading in ("\n## 0.2.0 (2026-12-12)\n", "\n## 0.1.0 (unreleased)\n"):
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.4.0 (unreleased)")
+        for heading in ("\n## 0.3.0 (2026-12-13)\n", "\n## 0.2.0 (2026-12-12)\n", "\n## 0.1.0 (unreleased)\n"):
             self.assertIn(heading, changelog)
         entry = section(changelog, "0.3.0 (2026-12-13)")
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
@@ -791,7 +791,7 @@ class AppDocs(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, apps)
         changelog = read("CHANGELOG.md")
-        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (2026-12-13)")
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.4.0 (unreleased)")
         entry = section(changelog, "0.3.0 (2026-12-13)")
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
         self.assertIn("`/tapglass app PORT`", bullets)
@@ -806,7 +806,7 @@ class AppDocs(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, apps)
         changelog = read("CHANGELOG.md")
-        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.3.0 (2026-12-13)")
+        self.assertEqual(re.search(r"^## .*$", changelog, re.M).group(0), "## 0.4.0 (unreleased)")
         entry = section(changelog, "0.3.0 (2026-12-13)")
         bullets = flat(" ".join(re.findall(r"^- (?:.*(?:\n  .*)*)", entry, re.M)))
         self.assertIn("`/tapglass app` with no port", bullets)

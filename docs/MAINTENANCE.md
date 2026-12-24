@@ -27,8 +27,16 @@ hermes gateway restart
 
 Removing the plugin also removes its settings.
 
-Stored pages stay in the `tapglass` folder of your Hermes home (by default
-`~/.hermes/tapglass`); delete that folder if you no longer want them.
+Stored pages stay in the `tapglass/artifacts` folder of your Hermes home (by
+default `~/.hermes/tapglass/artifacts`); they are kept when you uninstall.
+Delete that folder if you no longer want them.
+
+Pages stored by Tapglass 0.3.0 and earlier lived in `tapglass/pages`. That
+folder is unused by this version and is not carried over; remove it with:
+
+```sh
+rm -r ~/.hermes/tapglass/pages
+```
 
 Then remove the share (add `sudo` on Linux):
 

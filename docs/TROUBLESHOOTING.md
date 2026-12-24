@@ -28,7 +28,8 @@ send `/tapglass setup` after fixing a row.
 | `viewer is not answering (another server)` | another program holds the port, or an old plugin copy is still loaded: restart the gateway |
 | `viewer port 8787 is in use` in `agent.log` | free the port, or set `port` and point Serve at it |
 | `Telegram is not connected yet` | wait a moment, send `/tapglass` |
-| `Denied. Ask for a new button.` | the button expired, was used, or the gateway restarted: send `/tapglass` |
+| `Denied. Ask for a new button.` | the Telegram sign-in was too old or not from the allowed user, or the link is wrong: ask the agent for the page again (a correct tap on the same button opens it again) |
+| `This page is no longer stored. Ask the agent for it again.` | the page was deleted (`/tapglass delete NAME`): ask the agent to store and send it again |
 | `{"error":"identity"}` instead of the page | the device's Tailscale login is not exactly `ts_login` |
 | `Not allowed.` | you are not the user in `allow`, or `allow` is missing (`agent.log` says `tapglass: config allow`) |
 | `Open this from the Telegram button` | the address was opened in a browser |
