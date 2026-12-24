@@ -63,7 +63,6 @@ _TROUBLE = "See docs/TROUBLESHOOTING.md."
 _NO_SERVE_PORT = "no free Serve HTTPS port (443, 8443 and 10000 are used)"
 
 _bound = None  # (bot, loop) once the Telegram handler has run on the gateway loop
-_tasks = set()  # strong references to running expire tasks, until they end
 _LAUNCH = False  # this process is the launch profile, captured once at register()
 _HOME = None     # the Hermes home path, captured once at register()
 _ALLOW = None    # the single allowed Telegram user id, captured once at register()
@@ -161,7 +160,7 @@ async def _deliver(uid, name):
     artifact_key = store.key(_HOME, uid, name)
     url = "%s/launch?a=%s&k=%s" % (instance.origin, name, artifact_key)
     try:
-        answer = await send_button(uid, url, "Open " + name, ttl=None)
+        answer = await send_button(uid, url, "Open " + name)
     except Exception as e:
         log.warning("tapglass: button send failed (%s)", type(e).__name__)
         return {"ok": False, "result": _UNKNOWN % type(e).__name__}
@@ -235,7 +234,7 @@ async def _app_button(uid, port):
         return {"ok": False, "result": _APP_FUNNEL}
     url = result.origin + "/"
     try:
-        answer = await send_button(uid, url, _APP_BUTTON % port, ttl=None)
+        answer = await send_button(uid, url, _APP_BUTTON % port)
     except Exception as e:
         log.warning("tapglass: app button send failed (%s)", type(e).__name__)
         return {"ok": False, "result": _UNKNOWN % type(e).__name__}
@@ -524,8 +523,7 @@ def register(ctx):
     _PORT = _port_setting(ctx.get_config("port"))
     _PORT_OK = _PORT is not None
     _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
-    ctx.register_redaction_patterns([r"v2\.[A-Za-z0-9_-]{20,}\.[0-9a-f]{64}",
-                                     r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"])
+    ctx.register_redaction_patterns([r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"])
     ctx.register_tool(
         name="tapglass_page", toolset="tapglass", handler=_tool, is_async=True,
         schema={"name": "tapglass_page",
@@ -556,22 +554,17 @@ def register(ctx):
     ctx.register_command("tapglass", handler=_command, args_hint="[on|off|status|setup|app PORT]")
 
 
-async def _send_and_schedule(bot, chat_id, url, text, ttl):
-    """Send the button on the bot's loop and schedule its removal there, keeping the task alive until it ends."""
+async def _send_and_schedule(bot, chat_id, url, text):
+    """Send the button on the bot's loop."""
     import telegram
 
     from .tapglass import core
 
-    message = await bot.send_message(chat_id=chat_id, text=text,
-                                     reply_markup=core._markup(telegram, url, text))
-    if ttl is None:
-        return
-    task = asyncio.get_running_loop().create_task(core._expire(bot, chat_id, message.message_id, ttl))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    await bot.send_message(chat_id=chat_id, text=text,
+                           reply_markup=core._markup(telegram, url, text))
 
 
-async def send_button(chat_id, url, text, ttl=300):
+async def send_button(chat_id, url, text):
     """Send the viewer button on the bot's own event loop. None when sent, else the text to answer with."""
     bound = _bound
     if bound is None:
@@ -585,7 +578,7 @@ async def send_button(chat_id, url, text, ttl=300):
     except RuntimeError:
         caller_loop = None
 
-    coro = _send_and_schedule(bot, chat_id, url, text, ttl)
+    coro = _send_and_schedule(bot, chat_id, url, text)
     if caller_loop is bot_loop:
         await coro
     else:

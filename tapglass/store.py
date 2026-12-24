@@ -43,7 +43,7 @@ def _check_dir(path, create):
 
 
 def _safe_read(path, maximum):
-    """Read a regular file following no link, with the same fstat checks viewer.server.read_page uses."""
+    """Read a regular file following no link, with private-file fstat checks."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) \
         | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     if os.name != "posix" and os.path.islink(path):

@@ -133,7 +133,7 @@ class Base(unittest.TestCase):
         sock.bind(("127.0.0.1", 0))
         sock.listen(128)
         self.port = sock.getsockname()[1]
-        cfg = S.Config(key=bytes(range(32)), read_page=S.page_reader(self.home), allow=7, bot_id_reader=lambda: BOT_ID,
+        cfg = S.Config(key=bytes(range(32)), allow=7, bot_id_reader=lambda: BOT_ID,
                        public_key_hex=PUB, origin="http://127.0.0.1:%d" % self.port, ts_login=None,
                        clock=lambda: self.now[0], read_artifact=counted)
         srv = S.build_server(cfg, sock)

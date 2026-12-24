@@ -1,5 +1,6 @@
 """Host gate, health, limits and identity checks (H1-H7, P14 handler errors). Real path, run in T5: H1, H5 via its listener."""
 import contextlib
+import functools
 import hashlib
 import hmac
 import http.client
@@ -19,6 +20,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "viewer"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import server as S  # noqa: E402
+from tapglass import store  # noqa: E402
 from test_initdata import BOT_ID, PUB  # noqa: E402
 from test_session import KEY, Base, init_for  # noqa: E402
 
@@ -38,7 +40,8 @@ class Gate(Base):
         sock.bind(("127.0.0.1", 0))
         sock.listen(128)
         self.port = sock.getsockname()[1]
-        self.cfg = S.Config(key=KEY, read_page=S.page_reader(self.home), allow=7, bot_id_reader=lambda: BOT_ID,
+        self.cfg = S.Config(key=KEY, read_artifact=functools.partial(store.read, self.home), allow=7,
+                            bot_id_reader=lambda: BOT_ID,
                             public_key_hex=PUB, origin=origin or "http://127.0.0.1:%d" % self.port, ts_login=ts_login,
                             clock=lambda: self.now[0])
         self.srv = S.build_server(self.cfg, sock)
@@ -65,11 +68,11 @@ class Gate(Base):
 
     def routes(self, headers):
         """(route, status, body) for every route, each with a fresh link and ticket where one is needed."""
-        pid = self.store()
+        link = self.store()
         out = []
         for path in ("/launch", "/shell.js", "/healthz?c=" + "a" * 32):
             out.append((path,) + self.raw("GET", path, headers))
-        status, body = self.raw("POST", "/session", headers, {"launch": self.token(pid), "init_data": init_for()})
+        status, body = self.raw("POST", "/session", headers, dict(link, init_data=init_for()))
         out.append(("/session", status, body))
         ticket = json.loads(body).get("page", "none")
         out.append(("/app/page",) + self.raw("GET", "/app/page?t=" + ticket, headers))
@@ -125,7 +128,7 @@ class H(Gate):
         self.assertEqual(self.request("GET", "/healthz?c=" + "a" * 32)[0], 200)
 
     def test_H4_twenty_sign_ins_in_ten_seconds(self):
-        pid = self.store()
+        link = self.store()
         real = S.initdata.check_ed25519
         checked = []
 
@@ -135,17 +138,17 @@ class H(Gate):
 
         with mock.patch.object(S.initdata, "check_ed25519", count):
             for n in range(20):
-                self.assertEqual(self.session(self.token(pid))[0], 200, n)
-            self.assertEqual(self.session(self.token(pid)), (429, {"error": "rate"}))
+                self.assertEqual(self.session(link)[0], 200, n)
+            self.assertEqual(self.session(link), (429, {"error": "rate"}))
             self.assertEqual(len(checked), 20)
             self.now[0] += 9
-            self.assertEqual(self.session(self.token(pid))[0], 429)
+            self.assertEqual(self.session(link)[0], 429)
             self.now[0] += 1
-            self.assertEqual(self.session(self.token(pid), init=init_for(auth_date=self.now[0] - 5))[0], 200)
+            self.assertEqual(self.session(link, init=init_for(auth_date=self.now[0] - 5))[0], 200)
             self.now[0] += 10
             for n in range(20):
-                self.assertEqual(self.session("junk")[0], 401, n)
-            self.assertEqual(self.session(self.token(pid))[0], 429)
+                self.assertEqual(self.session(link, init="user=x")[0], 401, n)
+            self.assertEqual(self.session(link)[0], 429)
 
     def test_H5_identity_header_is_required_when_a_login_is_set(self):
         self.start(ts_login="owner-login")
@@ -171,8 +174,8 @@ class H(Gate):
 
     def test_H7_every_connection_ends_by_its_deadline(self):
         self.srv_big()
-        big = self.store("a" * 262144)
-        status, body = self.session(self.token(big))
+        big = self.store("a" * 262144, name="big")
+        status, body = self.session(big)
         self.assertEqual(status, 200)
         drips, opened = [], []
         self.addCleanup(lambda: [s.close() for s in drips])
