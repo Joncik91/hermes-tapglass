@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Page buttons now keep working: a button can be tapped again and again, and
+  survives a gateway restart. No expiry, no one use, and the button is not
+  removed. Each tap still needs a fresh Telegram sign-in (at most 300 seconds
+  old) from the allowed user, and the Tailscale login when it is set. The
+  link carries the page's name and a random key stored in the page's
+  `artifact.json`.
+- Pages are stored under names in `<Hermes home>/tapglass/artifacts`, one
+  folder per page. Saving the same name again makes a new version, and an old
+  button then shows the new text. At most 100 pages and the newest 10
+  versions of each, with no time limit: nothing is removed by age. At 100, a
+  new name is refused.
+- New commands: `/tapglass list`, `/tapglass open NAME`,
+  `/tapglass restore NAME [N]` (without N it lists the versions) and
+  `/tapglass delete NAME` (removes the page and all versions; its old buttons
+  open nothing). `/tapglass` alone sends the button of the newest page.
+- `/tapglass off` closes the viewer for page buttons: no page button opens
+  until `/tapglass on`. It cannot take back an app button already sent.
+- Old buttons and old pages are not carried over: the old
+  `<Hermes home>/tapglass/pages` folder is unused. Uninstalling keeps
+  `tapglass/artifacts`.
+
 ## 0.3.0 (2026-12-13)
 
 - New tool `tapglass_app`: a lasting Telegram button for a web app this

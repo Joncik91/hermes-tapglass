@@ -8,12 +8,20 @@ In your private chat with the bot:
 
 > Make me a page that compares these three options.
 
-The agent calls `tapglass_page` and a button **Open page** appears. A button
-works once, within 5 minutes, and is then removed.
+The agent calls `tapglass_page` and a button **Open NAME** appears. The button
+stays in the chat and keeps working: tap it again and again, and it still
+opens after a gateway restart. Each tap needs a fresh Telegram sign-in (at
+most 300 seconds old) from the allowed user, and the Tailscale login when it
+is set. Pages are stored under names, so the agent can update one behind the
+same button, and you can list, reopen and delete them.
 
 | Command | What it does |
 |---|---|
-| `/tapglass` | sends a new button for your latest page |
+| `/tapglass` | sends a button for the newest stored page |
+| `/tapglass list` | lists the stored pages, at most 10 buttons (newest first), and names the rest |
+| `/tapglass open NAME` | sends a button for the page NAME |
+| `/tapglass restore NAME [N]` | without N, lists the versions of NAME; with N, brings version N's text back as a new version |
+| `/tapglass delete NAME` | removes the page and all its versions; its old buttons open nothing |
 | `/tapglass status` | shows whether the viewer is on, and how many pages are stored |
 | `/tapglass off` | closes the viewer, and keeps it closed after restarts |
 | `/tapglass on` | opens it again |
@@ -26,7 +34,8 @@ works once, within 5 minutes, and is then removed.
 |---|---|
 | text, a table, a checklist, a command | a normal chat message |
 | one screen with a chart or a custom layout | a page (`tapglass_page`) |
-| something you keep using: a dashboard, a form, a tool | an app (`tapglass_app`) |
+| something you keep and update: a report, a list | a page (`tapglass_page`) |
+| something that runs: a dashboard, a form that saves, a tool with a back end | an app (`tapglass_app`) |
 
 For real tables and checklists in chat messages, turn on Hermes' rich messages
 in Hermes' `config.yaml`, then restart the gateway. This is a Hermes setting,
@@ -68,7 +77,11 @@ in front; on macOS add `sudo` if it is refused.
 
 ## Turn it off
 
-Send `/tapglass off`. This closes the listener; old buttons stop working.
+Send `/tapglass off`. This closes the viewer for the page button: no page
+button opens until you send `/tapglass on`, and it stays closed after
+restarts. An app button is different: `/tapglass off` cannot take back one
+already sent. It keeps opening while the app runs and Tailscale Serve shares
+it.
 
 ## Limits and retention
 
@@ -76,7 +89,8 @@ Send `/tapglass off`. This closes the listener; old buttons stop working.
 |---|---|
 | page | one HTML file, UTF-8, at most 256 KiB |
 | page content | inline CSS and JavaScript, `data:` images; no network access |
-| stored pages | newest 100, at most 30 days; removed when a new page is stored |
-| button | 5 minutes, one sign-in |
+| stored pages | 100 pages, the newest 10 versions of each, no time limit; nothing is removed by age |
+| stored names | at 100, a new name is refused until you delete one (`/tapglass delete NAME`) |
+| button | keeps working: no expiry, no one-use, not removed on use; each tap needs a fresh sign-in |
 | users | one |
 | Hermes profiles | the gateway's main profile only |

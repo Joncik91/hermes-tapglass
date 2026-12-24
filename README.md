@@ -8,6 +8,9 @@ page in a Telegram Mini App, served by your own machine over your Tailscale
 network.
 
 - Only the one Telegram user you configure can open a page.
+- A button keeps working: tap it again and again, and it still opens after a
+  gateway restart. Pages are stored under names and versions, and the agent
+  can update a page behind an old button.
 - `tapglass_app` sends a lasting button for your own web app on the same
   link, private to your tailnet. `/tapglass app PORT` sends the same button
   without waiting for the agent ([Usage](docs/USAGE.md#apps)).
@@ -19,9 +22,12 @@ network.
   the button through your bot, and the page on your phone loads Telegram's
   script from telegram.org.
 
-**Status:** early release (0.3.0). Tested on Linux with an Android phone.
-iPhone is not tested. macOS and Windows pass the automated tests in CI and are
-not yet tested live.
+**Status:** early release (0.4.0). Tested on Linux with an Android phone,
+including the lasting page button, with a tap the next day (23 and 24
+December 2026). Updating a page behind an old button and the list, open,
+restore and delete commands are covered by automated tests, not tried on a
+phone. iPhone is not tested. macOS and Windows pass the automated tests in CI
+and are not yet tested live.
 
 **Read [SECURITY.md](SECURITY.md) first.** The viewer runs inside the Hermes
 gateway, as the Hermes user. A tricked agent, or anyone who exploits a flaw in

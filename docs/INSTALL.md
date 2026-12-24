@@ -50,9 +50,11 @@ Tapglass writes to the Hermes log, `~/.hermes/logs/agent.log` (not
 1. Send `/tapglass status` to your bot. It says the viewer is on. If it lists
    something as `Missing`, run the setup command it names.
 2. Send `/new`, then ask for a page: "Make me a page that says hello."
-3. Tap **Open page**. The page opens in Telegram.
-4. Tap the same button again. It is refused (`Denied. Ask for a new button.`). A
-   button works once.
+3. Tap **Open NAME**. The page opens in Telegram.
+4. Tap the same button again. It opens the page again: a button keeps
+   working. A tap is accepted only with a fresh Telegram sign-in (at most 300
+   seconds old) from the allowed user; a refused sign-in or a wrong link is
+   answered with `Denied. Ask for a new button.`
 
 ## Manual setup
 
