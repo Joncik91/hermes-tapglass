@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-25)
 
 - Page buttons now keep working: a button can be tapped again and again, and
   survives a gateway restart. No expiry, no one use, and the button is not
