@@ -437,8 +437,14 @@ class P(L):
         schema = self.ctx.tools["tapglass_page"]["schema"]
         self.assertEqual(schema["name"], "tapglass_page")
         parameters = schema["parameters"]
-        self.assertEqual(sorted(parameters["properties"]), ["html", "name"])
-        self.assertEqual([parameters["properties"][p]["type"] for p in ("name", "html")], ["string", "string"])
+        self.assertEqual(sorted(parameters["properties"]), ["html", "name", "open"])
+        self.assertEqual([parameters["properties"][p]["type"] for p in ("name", "html", "open")],
+                         ["string", "string", "boolean"])
+        for words in ("name alone", "sends no button", "open true"):
+            self.assertIn(words, schema["description"])
+        for gone in ("it sends the button again", "Call with the name alone to reopen",
+                     "Leave it out to send the button"):
+            self.assertNotIn(gone, json.dumps(schema))
         self.assertEqual((parameters["type"], sorted(parameters["required"]), parameters["additionalProperties"]),
                          ("object", ["name"], False))
         self.assertIn("name alone", schema["description"])
@@ -490,7 +496,22 @@ class P(L):
         self.assertEqual(len(before), 3)
 
     FULL = ("Not saved: 100 pages are stored, the limit. The user can remove one with /tapglass delete NAME.")
-    CURRENT = ('"%s" is at version %d. The button in this chat opens it. Its file, to read before changing it: %s')
+    CURRENT = ('"%s" is at version %d. No button was sent: saving a change sends one. If the user only wants to open '
+               'the page, call again with open true. Its file, to read before changing it: %s')
+    SENT = 'Button sent for "%s". It keeps working.'
+    ARGS = ("Give name (1 to 40 characters: a-z, 0-9 and -, for example trip-plan) and html, the complete "
+            "self-contained HTML page.")
+
+    def three_versions(self):
+        self.start()
+        store = self.store()
+        for n in range(1, 4):
+            store.save(self.home, 7, "costs", "<p>%d</p>" % n)
+        return self.stored()
+
+    def mark_off(self):
+        with open(os.path.join(self.home, "tapglass", "off"), "w"):
+            pass
 
     def test_E3_the_hundred_and_first_name_is_refused(self):
         self.start()
@@ -518,21 +539,74 @@ class P(L):
                          {"ok": True, "result": '"costs" already shows that text, as version 1.'})
         self.assertEqual((self.stored(), len(self.bot.sent)), (before, 2))
 
-    def test_E5_the_name_alone_sends_the_button(self):
-        self.start()
-        store = self.store()
-        for n in range(1, 4):
-            store.save(self.home, 7, "costs", "<p>%d</p>" % n)
-        before = self.stored()
-        self.assertEqual(self.call({"name": "costs"}),
-                         {"ok": True, "result": self.CURRENT % ("costs", 3, self.path("costs", 3))})
-        self.assertEqual((self.stored(), len(self.bot.sent)), (before, 1))
-        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>3</p>")
+    def test_E5_the_name_alone_only_names_the_file(self):
+        before = self.three_versions()
+        current = {"ok": True, "result": self.CURRENT % ("costs", 3, self.path("costs", 3))}
+        self.assertEqual(self.call({"name": "costs"}), current)
+        self.assertEqual(self.call({"name": "costs", "open": False}), current)
+        self.assertEqual((self.stored(), self.bot.sent), (before, []))
         with open(self.path("costs", 3), "w"):
             pass
         self.assertEqual(self.call({"name": "costs"}),
                          {"ok": False, "result": DAMAGED % ("costs", "costs")})
-        self.assertEqual(len(self.bot.sent), 1)
+        self.assertEqual(self.bot.sent, [])
+
+    def test_T2_one_button_for_one_change(self):
+        self.three_versions()
+        looked = self.call({"name": "costs"})
+        named = looked["result"].rsplit(": ", 1)[1]
+        changed = self.text(named).replace("3", "changed")
+        self.assertEqual(self.call({"name": "costs", "html": changed}),
+                         {"ok": True, "result": SAVED % ("costs", 4, self.path("costs", 4))})
+        self.assertEqual([b[:3] for b in self.sent_buttons()], [(7, "Open costs", "Open costs")])
+        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>changed</p>")
+
+    def test_T3_open_true_sends_one_button(self):
+        before = self.three_versions()
+        self.assertEqual(self.call({"name": "costs", "open": True}), {"ok": True, "result": self.SENT % "costs"})
+        self.assertEqual(self.stored(), before)
+        self.assertEqual([b[:3] for b in self.sent_buttons()], [(7, "Open costs", "Open costs")])
+        self.assertEqual(self.open_link(self.sent_urls()[0]), b"<p>3</p>")
+
+    def test_T4_a_save_sends_one_button_whatever_open_says(self):
+        self.three_versions()
+        for n, flag, count in ((4, True, 1), (5, False, 2)):
+            with self.subTest(open=flag):
+                self.assertEqual(self.call({"name": "costs", "html": "<p>new %d</p>" % n, "open": flag}),
+                                 {"ok": True, "result": SAVED % ("costs", n, self.path("costs", n))})
+                self.assertEqual(self.text(self.path("costs", n)), "<p>new %d</p>" % n)
+                self.assertEqual(len(self.bot.sent), count)
+
+    def test_T5_open_must_be_a_boolean(self):
+        before = self.three_versions()
+        self.assertIs(self.call({"name": "costs", "open": False})["ok"], True)
+        refused = [{"open": True}]
+        refused += [{"name": "costs", "open": bad} for bad in ("yes", 1, None)]
+        refused += [{"name": "costs", "html": "<p>x</p>", "open": "yes"}]
+        for args in refused:
+            with self.subTest(args=args):
+                self.assertEqual(self.call(args), {"ok": False, "result": self.ARGS})
+        self.assertEqual((self.stored(), self.bot.sent), (before, []))
+
+    def test_T6_with_the_viewer_off_the_file_is_still_named(self):
+        self.three_versions()
+        self.mark_off()
+        self.assertEqual(self.call({"name": "costs"}),
+                         {"ok": True, "result": self.CURRENT % ("costs", 3, self.path("costs", 3))})
+        self.assertEqual(self.call({"name": "costs", "open": True}),
+                         {"ok": False, "result": "Page stored, but the viewer is not answering (viewer off), so no "
+                                                 "button was sent. Send /tapglass on, or see the README."})
+        self.assertEqual(self.bot.sent, [])
+
+    def test_T7_open_true_still_looks_the_page_up(self):
+        self.three_versions()
+        self.assertEqual(self.call({"name": "cost", "open": True}),
+                         {"ok": False, "result": 'No page is named "cost". Stored: costs.'})
+        with open(self.path("costs", 3), "w"):
+            pass
+        self.assertEqual(self.call({"name": "costs", "open": True}),
+                         {"ok": False, "result": DAMAGED % ("costs", "costs")})
+        self.assertEqual(self.bot.sent, [])
 
     def test_E6_an_unknown_name_lists_the_stored_ones(self):
         self.start()

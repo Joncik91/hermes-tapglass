@@ -18,7 +18,8 @@ from test_initdata import BOT_ID, fields, sign_ed  # noqa: E402
 PROFILE, SENT, NONE, DAMAGED = test_tool.PROFILE, test_tool.SENT, test_tool.NONE, test_tool.DAMAGED
 OFF, NOT_CONNECTED, UNKNOWN = test_tool.OFF, test_tool.NOT_CONNECTED, test_tool.UNKNOWN
 REFUSED = "refusing unsafe store directory"
-CURRENT = '"%s" is at version %d. The button in this chat opens it. Its file, to read before changing it: %s'
+CURRENT = ('"%s" is at version %d. No button was sent: saving a change sends one. If the user only wants to open '
+           'the page, call again with open true. Its file, to read before changing it: %s')
 UNKNOWN_NAME = 'No page is named "%s". Stored: %s.'
 RESTORED = '"%s": version %d is back, as version %d.'
 SAME = '"%s" already shows that text, as version %d.'
@@ -532,6 +533,7 @@ class C(test_tool.P):
                         os.chmod(broken, 0o755)
                     before = self.snapshot()
                     self.assertEqual(self.call({"name": "costs"}), {"ok": False, "result": REFUSED})
+                    self.assertEqual(self.call({"name": "costs", "open": True}), {"ok": False, "result": REFUSED})
                     self.assertEqual((self.snapshot(), self.bot.sent), (before, []))
                     if how == "link":
                         os.unlink(broken)
