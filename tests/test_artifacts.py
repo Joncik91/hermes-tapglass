@@ -432,7 +432,10 @@ class Keep(Base):
         gone, kept = [], []
 
         def age(path, when, into):
-            how = {"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}
+            can = os.utime in os.supports_follow_symlinks
+            if os.path.islink(path) and not can:
+                return                              # Windows cannot set a link's own time
+            how = {"follow_symlinks": False} if can else {}
             os.utime(path, (when, when), **how)
             into.append(path)
 

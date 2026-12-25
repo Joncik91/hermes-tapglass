@@ -323,6 +323,8 @@ class C(test_tool.P):
             "folder-link": (lambda n: replace(self.folder(n), lambda p: os.symlink(outside, p)), 0),
             "folder-file": (lambda n: replace(self.folder(n), text("x")), 0),
         }
+        if os.name != "posix":
+            del damage["folder-open"]           # folder permissions are checked on POSIX only
         for name, (break_it, count) in damage.items():
             with self.subTest(name):
                 self.add(name, 2)
@@ -525,7 +527,7 @@ class C(test_tool.P):
         self.add("costs")
         top = os.path.join(self.home, "tapglass")
         for broken in (top, self.artifacts()):
-            for how in ("open-mode", "link"):
+            for how in ("open-mode", "link") if os.name == "posix" else ("link",):
                 with self.subTest(broken=os.path.basename(broken), how=how):
                     moved = broken + ".moved"
                     if how == "link":
