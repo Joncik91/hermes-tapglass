@@ -30,7 +30,8 @@ _NOT_CONNECTED = "Page stored, but Telegram is not connected yet. Send /tapglass
 _NONE = "No page is stored for you. Ask the agent for one."
 _UNKNOWN = "Delivery unknown (%s). The button may have arrived: check the chat before asking again."
 _SAME = '"%s" already shows that text, as version %d.'
-_CURRENT = '"%s" is at version %d. The button in this chat opens it. Its file, to read before changing it: %s'
+_CURRENT = ('"%s" is at version %d. No button was sent: saving a change sends one. If the user only wants to open '
+            "the page, call again with open true. Its file, to read before changing it: %s")
 _UNKNOWN_NAME = 'No page is named "%s". Stored: %s.'
 _MORE_NAMES = " and %d more"
 _USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]."
@@ -209,17 +210,18 @@ def _look(store, uid, name):
 
 
 async def _tool(args, **_):
-    """The `tapglass_page` tool: store the page, or with the name alone send the button again,
-    then check the viewer and send its lasting button."""
+    """The `tapglass_page` tool: store the page and send its lasting button, or with the name alone
+    name the current version and its file, or with `open` send the button again."""
     from gateway import session_context
 
     from .tapglass import core, store
 
     if not _LAUNCH:
         return _reply(False, _PROFILE)
-    if not isinstance(args, dict) or set(args) not in ({"name"}, {"name", "html"}) \
+    if not isinstance(args, dict) or "name" not in args or not set(args) <= {"name", "html", "open"} \
             or not isinstance(args["name"], str) or not store.name_ok(args["name"]) \
-            or ("html" in args and not isinstance(args["html"], str)):
+            or ("html" in args and not isinstance(args["html"], str)) \
+            or ("open" in args and type(args["open"]) is not bool):
         return _reply(False, _ARGS)
     uid, refusal = core.check_caller(_Allow(_ALLOW),
                                      session_context.get_session_env("HERMES_SESSION_PLATFORM"),
@@ -240,11 +242,13 @@ async def _tool(args, **_):
             if damaged:
                 return _reply(False, store.DAMAGED % (name, name))
             return _reply(False, _UNKNOWN_NAME % (name, _names_line(listing)))
+        if args.get("open"):
+            sent = await _deliver(uid, name)
+            if sent["ok"]:
+                sent["result"] = _SENT % name
+            return _reply(**sent)
         n, path = found
-        sent = await _deliver(uid, name)
-        if sent["ok"]:
-            sent["result"] = _CURRENT % (name, n, path)
-        return _reply(**sent)
+        return _reply(True, _CURRENT % (name, n, path))
     try:
         n, same = await asyncio.to_thread(store.put, _HOME, uid, name, args["html"])
     except store.StoreLimit as e:
@@ -719,19 +723,19 @@ def register(ctx):
                                "256 KiB) under a name and send a button to this private chat that opens it any time. "
                                "The page is an artifact: a dashboard, a tracker or anything else the user asked for. "
                                "Two pages under the same name are versions of one artifact, so for a new page pick "
-                               "a name that is not in use. To change an existing one, call with the name alone "
-                               "first: it sends the button again and names the file of the current version to read "
-                               "before changing it. The tool cannot save what the user types.",
+                               "a name that is not in use. To change an existing one, call with the name alone: "
+                               "it sends no button and names the file of the current version to read before "
+                               "changing it; saving the change then sends the button. To reopen a page, give the "
+                               "name and open true. The tool cannot save what the user types.",
                 "parameters": {"type": "object",
                                "properties": {"name": {"type": "string",
                                                        "description": "The artifact's name: 1 to 40 characters of "
-                                                                      "a-z, 0-9 and -, not in use for a new page. "
-                                                                      "Call with the name alone to reopen an "
-                                                                      "existing artifact."},
-                                              "html": {"type": "string",
-                                                       "description": "The complete self-contained HTML page. "
-                                                                      "Leave it out to send the button of the "
-                                                                      "stored page again."}},
+                                                                      "a-z, 0-9 and -, not in use for a new page."},
+                                               "html": {"type": "string",
+                                                        "description": "The complete self-contained HTML page."},
+                                               "open": {"type": "boolean",
+                                                        "description": "Send the stored page's button again "
+                                                                      "without saving anything."}},
                                "required": ["name"], "additionalProperties": False}})
     ctx.register_tool(
         name="tapglass_app", toolset="tapglass", handler=_app, is_async=True,
