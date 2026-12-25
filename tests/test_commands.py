@@ -58,11 +58,13 @@ class C(test_tool.P):
                 os.environ.pop("TZ", None)
             else:
                 os.environ["TZ"] = old
-            time.tzset()
+            if hasattr(time, "tzset"):
+                time.tzset()
 
         self.addCleanup(back)
         os.environ["TZ"] = "Europe/Warsaw"
-        time.tzset()
+        if hasattr(time, "tzset"):          # not on Windows
+            time.tzset()
 
     # ---- helpers
     def add(self, name, texts=1, uid=7):

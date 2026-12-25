@@ -178,10 +178,10 @@ class Store(Base):
                 self.assertEqual(os.listdir(self.artifacts(home)), ["a.7.costs"])
                 self.assertEqual(sorted(os.listdir(folder)), ["artifact.json", "v.1.html"])
                 self.assertEqual(self.content(os.path.join(folder, "v.1.html")), "<p>héllo</p>".encode())
-                for path in (os.path.join(home, "tapglass"), self.artifacts(home), folder):
-                    self.assertEqual(mode(path), 0o700, path)
-                for name in ("artifact.json", "v.1.html"):
-                    self.assertEqual(mode(os.path.join(folder, name)), 0o600, name)
+                private = [(p, 0o700) for p in (os.path.join(home, "tapglass"), self.artifacts(home), folder)]
+                private += [(os.path.join(folder, n), 0o600) for n in ("artifact.json", "v.1.html")]
+                for path, wanted in private if POSIX else ():
+                    self.assertEqual(mode(path), wanted, path)
                 meta = self.meta("costs", home=home)
                 self.assertEqual(sorted(meta), ["key", "v"])
                 self.assertEqual(meta["v"], 1)
@@ -255,6 +255,8 @@ class Store(Base):
         store = self.store()
         for which in ("tapglass", "artifacts", "folder"):
             for kind in ("symlink", "file", "group-readable", "foreign"):
+                if not POSIX and kind in ("group-readable", "foreign"):
+                    continue                # permissions and owners are checked on POSIX only
                 with self.subTest(which=which, kind=kind):
                     home = self.new_home("%s-%s" % (which, kind))
                     store.save(home, 7, "costs", "<p>x</p>")
@@ -430,7 +432,8 @@ class Keep(Base):
         gone, kept = [], []
 
         def age(path, when, into):
-            os.utime(path, (when, when), follow_symlinks=False)
+            how = {"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}
+            os.utime(path, (when, when), **how)
             into.append(path)
 
         for letter, when, into in (("a", old, gone), ("b", young, kept)):
@@ -456,6 +459,7 @@ class Keep(Base):
         self.assertEqual(os.listdir(outside), ["keep"])
         self.assertEqual(self.content(os.path.join(outside, "keep")), b"KEEP")
 
+    @unittest.skipUnless(POSIX, "folder permissions are checked on POSIX only")
     def test_S2a_the_button_path_refuses_an_unsafe_folder(self):
         store = self.store()
         for label, broken in (("open-artifact", lambda h: self.folder("costs", home=h)),
