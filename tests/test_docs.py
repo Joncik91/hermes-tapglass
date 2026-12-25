@@ -100,7 +100,7 @@ class Artifacts(unittest.TestCase):
 
     def test_R5_the_release_is_0_4_0_and_says_what_is_not_carried_over(self):
         self.assertIn("\nversion: 0.4.0\n", read("plugin.yaml"))
-        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (unreleased)"))
+        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (2026-12-25)"))
         for words in ("not carried over", "old buttons", "`/tapglass list`", "`/tapglass delete NAME`"):
             with self.subTest(words):
                 self.assertIn(words, entry)
@@ -117,7 +117,7 @@ class Truth(unittest.TestCase):
         for words in ("page button", "`/tapglass on`", "after restarts", "app button", "cannot take back"):
             with self.subTest(words):
                 self.assertIn(words, body)
-        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (unreleased)"))
+        entry = flat(section(read("CHANGELOG.md"), "0.4.0 (2026-12-25)"))
         self.assertNotIn("for all buttons", entry)
 
     def test_the_button_is_named_after_the_page(self):
