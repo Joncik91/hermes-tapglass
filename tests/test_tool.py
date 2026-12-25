@@ -460,7 +460,7 @@ class P(L):
                 store.save(self.home, 7, name, "<p>%d</p>" % n)
         with open(self.path("trip", 2), "w"):
             pass                                                  # damaged, still counted
-        os.mkdir(os.path.join(self.artifacts(), "a.7.Costs"), 0o700)
+        os.mkdir(os.path.join(self.artifacts(), "a.7.Other"), 0o700)    # a name the store never makes
         store.save(self.home, 8, "theirs", "<p>8</p>")
         self.old_pages(range(7))
         self.assertEqual(self.command("status"), "Viewer on, 2 pages stored.")
