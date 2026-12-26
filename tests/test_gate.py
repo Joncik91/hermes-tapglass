@@ -41,6 +41,7 @@ class Gate(Base):
         sock.listen(128)
         self.port = sock.getsockname()[1]
         self.cfg = S.Config(key=KEY, read_artifact=functools.partial(store.read, self.home), allow=7,
+                            read_pages=functools.partial(store.pages, self.home),
                             bot_id_reader=lambda: BOT_ID,
                             public_key_hex=PUB, origin=origin or "http://127.0.0.1:%d" % self.port, ts_login=ts_login,
                             clock=lambda: self.now[0])

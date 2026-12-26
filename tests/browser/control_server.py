@@ -56,7 +56,8 @@ class Viewer:
         self.origin = "http://127.0.0.1:%d" % sock.getsockname()[1]
         self.cfg = S.Config(key=KEY, allow=7, bot_id_reader=lambda: BOT_ID,
                             public_key_hex=PUB, origin=self.origin, ts_login=None, clock=time.time,
-                            read_artifact=functools.partial(store.read, home))
+                            read_artifact=functools.partial(store.read, home),
+                            read_pages=functools.partial(store.pages, home))
         self.srv = S.build_server(self.cfg, sock)
         self.srv.RequestHandlerClass = Loosened
         threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()

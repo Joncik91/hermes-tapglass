@@ -49,6 +49,7 @@ class Base(unittest.TestCase):
         sock.listen(128)
         self.port = sock.getsockname()[1]
         self.cfg = S.Config(key=key, read_artifact=functools.partial(store.read, self.home), allow=7,
+                            read_pages=functools.partial(store.pages, self.home),
                             bot_id_reader=bot_id_reader, public_key_hex=public_key_hex,
                             origin="http://127.0.0.1:%d" % self.port, ts_login=None, clock=lambda: self.now[0])
         srv = S.build_server(self.cfg, sock)
