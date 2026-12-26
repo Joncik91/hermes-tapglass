@@ -260,6 +260,7 @@ class TapglassAdapter(BasePlatformAdapter):
             cfg = _server.Config(
                 key=core.process_key(),
                 read_artifact=functools.partial(store.read, str(self._home)),
+                read_pages=functools.partial(store.pages, str(self._home)),
                 allow=self._allow,
                 bot_id_reader=_bot_id,
                 public_key_hex=self._public_key_hex,

@@ -135,7 +135,8 @@ class Base(unittest.TestCase):
         self.port = sock.getsockname()[1]
         cfg = S.Config(key=bytes(range(32)), allow=7, bot_id_reader=lambda: BOT_ID,
                        public_key_hex=PUB, origin="http://127.0.0.1:%d" % self.port, ts_login=None,
-                       clock=lambda: self.now[0], read_artifact=counted)
+                       clock=lambda: self.now[0], read_artifact=counted,
+                       read_pages=functools.partial(self.store().pages, self.home))
         srv = S.build_server(cfg, sock)
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(srv.server_close)

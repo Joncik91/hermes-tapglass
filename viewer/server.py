@@ -1,8 +1,9 @@
 """Tapglass page viewer server: ONE LOOPBACK-ONLY listener = one origin.
 
-  GET /launch (shell page), GET /shell.js, POST /session, GET /app/page?t=TICKET
+  GET /launch (shell page), GET /shell.js, POST /session, POST /pages, GET /app/page?t=TICKET
   /session: the shell POSTs an artifact name and key plus Telegram initData; it gets a one-use,
-  60 s page ticket. /app/page serves the stored artifact once for that ticket, with a sandbox CSP
+  60 s page ticket. /pages: the shell POSTs a menu key plus Telegram initData; it gets the page
+  list of that menu. /app/page serves the stored artifact once for that ticket, with a sandbox CSP
   (no allow-same-origin) that forbids all network access.
 
 Nothing here opens a port: build_server takes an ALREADY listening socket. Identity = validated
@@ -59,18 +60,20 @@ def _is_hex(v, n):
 
 
 class Config:
-    def __init__(self, key, read_artifact, allow, bot_id_reader, public_key_hex, origin, ts_login, clock):
+    def __init__(self, key, read_artifact, read_pages, allow, bot_id_reader, public_key_hex, origin, ts_login, clock):
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("key must be 32 bytes")
         if not callable(read_artifact):
             raise ValueError("read_artifact")
+        if not callable(read_pages):
+            raise ValueError("read_pages")
         if not _is_int(allow) or allow <= 0:
             raise ValueError("allow must be one positive Telegram user id")
         if not callable(bot_id_reader) or not callable(clock):
             raise ValueError("bot_id_reader and clock must be callables")
         if not isinstance(public_key_hex, str) or not public_key_hex:
             raise ValueError("ed25519 mode needs the public key")
-        self.key, self.read_artifact, self.allow = key, read_artifact, allow
+        self.key, self.read_artifact, self.read_pages, self.allow = key, read_artifact, read_pages, allow
         self.bot_id_reader, self.public_key_hex, self.ts_login = bot_id_reader, public_key_hex, ts_login
         self.origin = check_origin(origin)
         self.clock = clock
@@ -259,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "identity"}); return
         if self.command not in ("GET", "POST", "HEAD"):
             self._json(405, {"error": "method"}); return
-        if self.command == "POST" and path == "/session":
+        if self.command == "POST" and path in ("/session", "/pages"):
             now = cfg.clock()
             with cfg.lock:
                 cfg.rate = [t for t in cfg.rate if now < t + LIMITS["rate_window_s"]]
@@ -270,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                 cfg.note("rate")
                 self.close_connection = True
                 self._json(429, {"error": "rate"}); return
-            self._session(); return
+            self._session() if path == "/session" else self._pages(); return
         if self.command == "GET" and path == "/launch":
             csp = ("default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; "
                    "frame-src 'self'; frame-ancestors 'self' https://web.telegram.org https://telegram.org; base-uri 'none'; form-action 'none'")
@@ -317,18 +320,9 @@ class Handler(BaseHTTPRequestHandler):
     def _session_artifact(self, obj):
         """Sign in with an artifact name and key: same checks, then the artifact is read."""
         cfg = self.server.cfg
-        try:
-            bot_id = cfg.bot_id_reader()
-        except RuntimeError:
-            cfg.note("bot_id")
-            return self._json(503, {"error": "not_ready"})
-        ok, v = initdata.check_ed25519(obj["init_data"], bot_id, cfg.public_key_hex, cfg.clock())
-        if not ok:
-            cfg.note("init_" + v)
-            return self._json(401, {"error": "init_" + v})
-        if v != cfg.allow:
-            cfg.note("not_allowlisted")
-            return self._json(401, {"error": "not_allowlisted"})
+        v = self._sign_in(obj["init_data"])
+        if v is None:
+            return
         try:
             cfg.read_artifact(v, obj["name"], obj["key"])
         except Exception:
@@ -348,6 +342,42 @@ class Handler(BaseHTTPRequestHandler):
             cfg.note(outcome[0])
             return self._json(outcome[1], outcome[2])
         self._json(200, {"page": ticket})
+
+    def _sign_in(self, init_data):
+        """The bot id, signature and allowlisted-user checks shared by /session and /pages:
+        the uid, or None once the refusal is sent."""
+        cfg = self.server.cfg
+        try:
+            bot_id = cfg.bot_id_reader()
+        except RuntimeError:
+            cfg.note("bot_id")
+            self._json(503, {"error": "not_ready"}); return None
+        ok, v = initdata.check_ed25519(init_data, bot_id, cfg.public_key_hex, cfg.clock())
+        if not ok:
+            cfg.note("init_" + v)
+            self._json(401, {"error": "init_" + v}); return None
+        if v != cfg.allow:
+            cfg.note("not_allowlisted")
+            self._json(401, {"error": "not_allowlisted"}); return None
+        return v
+
+    def _pages(self):
+        """The page list of a menu key: the same sign-in, then the store lists the pages."""
+        cfg = self.server.cfg
+        obj = self._body(LIMITS["body_bytes_session"])
+        if obj is None:
+            return
+        if (set(obj) == {"menu", "init_data"} and isinstance(obj["init_data"], str)
+                and _is_hex(obj["menu"], 32)):
+            uid = self._sign_in(obj["init_data"])
+            if uid is None:
+                return
+            try:
+                pages = cfg.read_pages(uid, obj["menu"])
+            except Exception:
+                return self._json(404, {"error": "gone"})
+            return self._json(200, {"pages": pages})
+        self._json(400, {"error": "bad_request"})
 
 
 def _asset(name):
