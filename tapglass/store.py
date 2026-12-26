@@ -523,3 +523,78 @@ def read(home, uid, name, key):
     if not hmac.compare_digest(stored_key.encode("ascii"), key.encode("utf-8", "strict")):
         raise core.PageError("wrong artifact key")
     return _read_version(folder, name, _current(folder, name))
+
+
+def _menu_key(path):
+    """The stored menu key, or None when the file counts as absent. Never writes."""
+    try:
+        raw = _safe_read(path, _META_MAX)
+    except core.PageError:
+        return None
+    try:
+        d = json.loads(raw.decode("utf-8", "strict"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(d, dict) or set(d) != {"v", "key"} or type(d["v"]) is not int or d["v"] != 1 \
+            or not isinstance(d["key"], str) or _KEY.fullmatch(d["key"]) is None:
+        return None
+    return d["key"]
+
+
+def menu_on(home):
+    """The menu key: the stored one, or a new one written as {"v":1,"key":"<32 hex>"} at 0600."""
+    tap = os.path.join(home, "tapglass")
+    path = os.path.join(tap, "menu.json")
+    with _LOCK:
+        try:
+            _check_dir(tap, create=True)
+            stored = _menu_key(path)
+            if stored is not None:
+                try:
+                    st = os.lstat(path)
+                    if os.name == "posix" and stat.S_IMODE(st.st_mode) & 0o077:
+                        os.chmod(path, 0o600)
+                except OSError as e:
+                    raise core.PageError(type(e).__name__) from None
+                return stored
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                st = None
+            except OSError as e:
+                raise core.PageError(type(e).__name__) from None
+            if st is not None and stat.S_ISDIR(st.st_mode):
+                raise core.PageError("menu.json is a folder")
+            if st is not None and not core._unlink_quietly(path):
+                raise core.PageError("cannot remove the old menu file")
+            key = secrets.token_hex(16)
+            _write_private(path, ('{"v":1,"key":"%s"}' % key).encode("ascii"))
+            return key
+        except OSError as e:
+            raise core.PageError(type(e).__name__) from None
+
+
+def pages(home, uid, menu_key):
+    """The caller's pages for the menu: {"name", "key", "date"}, damaged first, then newest first.
+
+    PageError when the menu file is absent or damaged or the key is wrong; it reads no page then."""
+    if not isinstance(menu_key, str):
+        raise core.PageError("bad menu key")
+    path = os.path.join(home, "tapglass", "menu.json")
+    stored = _menu_key(path)
+    if stored is None:
+        raise core.PageError("no usable menu file")
+    if not hmac.compare_digest(stored.encode("ascii"), menu_key.encode("utf-8", "strict")):
+        raise core.PageError("wrong menu key")
+    found = []
+    for name, damaged, date in artifacts(home, uid):
+        if damaged:
+            found.append({"name": name, "key": None, "date": 0})
+            continue
+        try:
+            k = key(home, uid, name)
+        except core.PageError:
+            continue
+        found.append({"name": name, "key": k, "date": int(date)})
+    found.sort(key=lambda p: (0, p["name"]) if p["key"] is None else (1, -p["date"], p["name"]))
+    return found
