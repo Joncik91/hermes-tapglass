@@ -579,6 +579,52 @@ class Menu(Base):
                     self.assertEqual(page.locator("#list button").count(), 0)
                     self.assertTrue(page.locator("#app").is_hidden())
 
+    def test_menu_B10_only_the_newest_tap_is_shown(self):
+        menu = self.pages_home()
+
+        def held_taps(engine):
+            _, page = self.opened(engine, "m=" + menu)
+            held = {}
+            page.route("**/session", lambda route: held.__setitem__(route.request.post_data_json["name"], route))
+            for name in ("costs", "trip"):
+                self.tap(page, name)
+                for _ in range(100):
+                    if name in held:
+                        break
+                    page.wait_for_timeout(50)
+                self.assertIn(name, held)
+            return page, held
+
+        def answer(page, route, kind):
+            if kind == "fails":
+                route.abort()
+            elif kind == "404":
+                route.fulfill(status=404, content_type="application/json", body='{"error": "gone"}')
+            else:
+                route.continue_()
+            page.wait_for_timeout(1000)
+
+        def newest_shown(page):
+            self.shown(page, "trip page")
+            self.assertEqual(page.inner_text("#s"), "Signed in.")
+
+        for engine in ENGINES:
+            for late in ("404", "fails", "200"):
+                with self.subTest(engine=engine, late=late):
+                    page, held = held_taps(engine)
+                    answer(page, held["trip"], "200")
+                    newest_shown(page)
+                    answer(page, held["costs"], late)
+                    newest_shown(page)
+            with self.subTest(engine=engine, first="older"):
+                page, held = held_taps(engine)
+                answer(page, held["costs"], "200")
+                self.assertTrue(page.locator("#list").is_visible())
+                self.assertTrue(page.locator("#app").is_hidden())
+                self.assertEqual(page.inner_text("#s"), "")
+                answer(page, held["trip"], "200")
+                newest_shown(page)
+
 
 if __name__ == "__main__":
     unittest.main()

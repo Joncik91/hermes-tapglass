@@ -93,6 +93,21 @@ class Listing(View):
             {"name": "costs", "key": store.key(self.home, 7, "costs"), "date": 1797897600}]})
         self.assertEqual([type(p["date"]) for p in got["pages"]], [int, int, int])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX modes")
+    def test_A19_an_unsafe_folder_is_gone_not_a_short_list(self):
+        menu = self.three()
+        tap = os.path.join(self.home, "tapglass")
+        os.chmod(tap, 0o750)
+        status, _, data = self.ask("POST", "/pages", {"menu": menu, "init_data": init_for()})
+        self.assertEqual((status, data), (404, GONE))
+        os.chmod(tap, 0o700)
+        status, got = self.pages(menu)
+        self.assertEqual(status, 200)
+        self.assertEqual(got, {"pages": [
+            {"name": "old", "key": None, "date": 0},
+            {"name": "trip", "key": store.key(self.home, 7, "trip"), "date": 1797984000},
+            {"name": "costs", "key": store.key(self.home, 7, "costs"), "date": 1797897600}]})
+
     def test_A6_a_listed_page_opens_through_the_unchanged_routes(self):
         menu = self.three()
         for item in self.pages(menu)[1]["pages"][1:]:
