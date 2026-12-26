@@ -34,7 +34,16 @@ _CURRENT = ('"%s" is at version %d. No button was sent: saving a change sends on
             "the page, call again with open true. Its file, to read before changing it: %s")
 _UNKNOWN_NAME = 'No page is named "%s". Stored: %s.'
 _MORE_NAMES = " and %d more"
-_USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]."
+_USAGE = ("Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|menu on|menu off|on|off|status|setup|"
+          "app PORT].")
+_MENU_ON = ("The Pages button is on, next to the message box. In this chat it takes the place of the command list "
+            "button. Commands still work when you type them; /help lists them. To undo: /tapglass menu off.")
+_MENU_OFF = "The Pages button is off. This chat has the bot's default menu button again."
+_MENU_VIEWER = "Menu button not changed: the viewer is not answering (%s). Send /tapglass on, or see the README."
+_MENU_NOT_CONNECTED = "Menu button not changed: Telegram is not connected yet. Send the command again in a moment."
+_MENU_UNKNOWN = ("Telegram did not confirm the change (%s). Look next to the message box, and send the command again "
+                 "if it is not as you want.")
+_MENU_FILE = "Menu button not changed: its key file could not be written (%s)."
 _RESTORE_USAGE = "Usage: /tapglass restore NAME [VERSION]."
 _NO_VERSION = '"%s" has no version %s.'
 _RESTORED = '"%s": version %d is back, as version %d.'
@@ -638,6 +647,12 @@ async def _command(raw_args, *, source=None, **_):
         return _APP_USAGE
     if parts and parts[0] in ("list", "open", "restore", "delete"):
         return await _subcommand(uid, parts[0], parts[1:])
+    if parts and parts[0] == "menu":
+        if parts[1:] == ["on"]:
+            return await _menu_reply(uid, True)
+        if parts[1:] == ["off"]:
+            return await _menu_reply(uid, False)
+        return _USAGE
     if arg == "":
         good = [(name, date) for name, damaged, date in
                 (await asyncio.to_thread(store.artifacts, _HOME, uid)) if not damaged]
@@ -715,7 +730,7 @@ def register(ctx):
     _PORT = _port_setting(ctx.get_config("port"))
     _PORT_OK = _PORT is not None
     _ALLOW = adapter.parse_allow(ctx.get_config("allow"))
-    ctx.register_redaction_patterns([r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}"])
+    ctx.register_redaction_patterns([r"launch\?a=[a-z0-9-]{1,40}&k=[0-9a-f]{32}", r"launch\?m=[0-9a-f]{32}"])
     ctx.register_tool(
         name="tapglass_page", toolset="tapglass", handler=_tool, is_async=True,
         schema={"name": "tapglass_page",
@@ -750,7 +765,8 @@ def register(ctx):
                                "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}},
                                "required": ["port"], "additionalProperties": False}})
     ctx.register_command("tapglass", handler=_command,
-                         args_hint="[list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]")
+                         args_hint="[list|open NAME|restore NAME [N]|delete NAME|menu on|menu off|on|off|status|"
+                                    "setup|app PORT]")
 
 
 async def _send_and_schedule(bot, chat_id, url, text):
@@ -816,3 +832,82 @@ async def send_buttons(chat_id, text, rows):
     else:
         await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, bot_loop))
     return None
+
+
+async def _set_menu(bot, chat_id, button):
+    """Set the chat's menu button on the bot's loop."""
+    await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
+
+
+async def _call_menu(bot, bot_loop, uid, button):
+    """Set the menu button on the bot's own event loop. None when done, else the text to answer with."""
+    try:
+        caller_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        caller_loop = None
+
+    coro = _set_menu(bot, uid, button)
+    try:
+        if caller_loop is bot_loop:
+            await coro
+        else:
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, bot_loop))
+    except Exception as e:
+        log.warning("tapglass: menu set failed (%s)", type(e).__name__)
+        return _MENU_UNKNOWN % type(e).__name__
+    return None
+
+
+async def _menu_reply(uid, on):
+    """/tapglass menu on|off: the Pages web-app button, or the bot's default one back. Only replies."""
+    from .tapglass import core, store
+    from .viewer import adapter
+
+    if on:
+        reason = await _viewer_reason()
+        if reason is not None:
+            return _MENU_VIEWER % reason
+    bound = _bound
+    if bound is None:
+        return _MENU_NOT_CONNECTED
+    bot, bot_loop = bound
+    if not bot_loop.is_running():
+        return _MENU_NOT_CONNECTED
+    button = None
+    try:
+        import telegram
+        if on:
+            web_app = getattr(telegram, "MenuButtonWebApp", None)
+            info = getattr(telegram, "WebAppInfo", None)
+            if web_app is None or info is None:
+                return _MENU_UNKNOWN % "ImportError"
+        else:
+            default = getattr(telegram, "MenuButtonDefault", None)
+            if default is None:
+                return _MENU_UNKNOWN % "ImportError"
+    except ImportError as e:
+        return _MENU_UNKNOWN % type(e).__name__
+    if on:
+        instance = adapter.latest()
+        try:
+            key = await asyncio.to_thread(store.menu_on, _HOME)
+        except core.PageError as e:
+            detail = str(e)
+            return _MENU_FILE % (detail if detail.isidentifier() else "PageError")
+        except OSError as e:
+            return _MENU_FILE % type(e).__name__
+        except Exception as e:
+            return _MENU_FILE % type(e).__name__
+        try:
+            button = web_app("Pages", info("%s/launch?m=%s" % (instance.origin, key)))
+        except Exception as e:
+            return _MENU_UNKNOWN % type(e).__name__
+    else:
+        try:
+            button = default()
+        except Exception as e:
+            return _MENU_UNKNOWN % type(e).__name__
+    answer = await _call_menu(bot, bot_loop, uid, button)
+    if answer is not None:
+        return answer
+    return _MENU_ON if on else _MENU_OFF
