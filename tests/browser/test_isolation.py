@@ -2,6 +2,7 @@
 Real path: the probe page through the real shell and listener. Run inside tests/browser/Dockerfile:
     docker run --rm --network none -v "$PWD":/src:ro -w /src/tests/browser <image> python3 -m unittest test_isolation
 Every blocked row has a control in the same run: the harm works once its independent blockers are loosened."""
+import datetime
 import json
 import os
 import sys
@@ -349,6 +350,234 @@ class Shell(Base):
                 page = self.said(engine, init=False)
                 self.assertEqual(page.inner_text("#s"), "Open this from the Telegram button")
                 self.assertEqual([u for u in page.requests if u.endswith("/session")], [])
+
+
+def utc(day, hour=0, minute=30):
+    return datetime.datetime(2026, 12, day, hour, minute, tzinfo=datetime.timezone.utc).timestamp()
+
+
+INVALID_LINK = "This button's link is not valid. Send /tapglass menu on."
+OLD_SCREEN = "This screen is too old. Close it and tap the button again."
+DEAD_LINK = "This button's link is no longer valid. Send /tapglass menu on."
+WRONG = "Something went wrong (%d). Close this and tap the button again."
+
+
+class Menu(Base):
+    """B1-B5, B7-B9 of the menu button spec: /launch?m=<menu key>. C6 is what the shell accepts.
+    Real path: the real shell served by the real listener, in both engines."""
+
+    def pages_home(self):
+        for name, day in (("costs", 22), ("trip", 23), ("old", 21)):
+            self.put(name, "<p>%s page</p>" % name, day)
+        os.remove(os.path.join(self.folder("old"), "artifact.json"))
+        return store.menu_on(self.home)
+
+    def folder(self, name):
+        return os.path.join(self.home, "tapglass", "artifacts", "a.7." + name)
+
+    def put(self, name, html, day=20):
+        store.save(self.home, 7, name, html)
+        os.utime(os.path.join(self.folder(name), "v.1.html"), (utc(day), utc(day)))
+
+    def opened(self, engine, query, loosen=(), answer=None, init=True, timezone="America/Los_Angeles"):
+        """Open /launch?<query>; answer = (status, body text) or "abort" replaces /pages."""
+        viewer = self.viewer(loosen)
+        context = STATE[engine].new_context(timezone_id=timezone)
+        self.addCleanup(context.close)
+        data = sign_ed(fields(auth_date=int(time.time()) - 5, user={"id": 7, "first_name": "T"}))
+        stub = "window.Telegram={WebApp:{initData:%s,ready:function(){},expand:function(){}}};" % json.dumps(data)
+        context.route(TELEGRAM_JS, lambda route: route.fulfill(content_type="application/javascript", body=stub))
+        page = context.new_page()
+        page.requests = []
+        page.on("request", lambda r: page.requests.append(r.url))
+        if answer == "abort":
+            page.route("**/pages", lambda route: route.abort())
+        elif answer is not None:
+            page.route("**/pages", lambda route: route.fulfill(status=answer[0], content_type="application/json",
+                                                               body=answer[1]))
+        page.goto("%s/launch?%s" % (viewer.origin, query))
+        return viewer, page
+
+    def rows(self, page):
+        page.locator("#list > *").first.wait_for(timeout=5000)
+        return page.evaluate("Array.from(document.getElementById('list').children).map(c=>{"
+                             "const b=c.tagName==='BUTTON'?c:c.querySelector('button');"
+                             "return [b?'button':'text', c.textContent.trim()]})")
+
+    def tap(self, page, label):
+        page.locator("#list button", has_text=label).click(timeout=5000)
+
+    def shown(self, page, text):
+        self.assertEqual(page.frame_locator("#app").locator("p").inner_text(timeout=5000), text)
+        self.assertTrue(page.locator("#list").is_hidden())
+        self.assertTrue(page.locator("#all").is_visible())
+
+    def said(self, page, text):
+        until(page, "document.getElementById('s').textContent===%s" % json.dumps(text))
+
+    def walk(self, page):
+        self.tap(page, "costs")
+        self.shown(page, "costs page")
+        page.locator("#all", has_text="All pages").click(timeout=5000)
+        self.assertTrue(page.locator("#list").is_visible())
+        self.assertTrue(page.locator("#app").is_hidden())
+        self.assertTrue(page.locator("#all").is_hidden())
+        self.assertEqual(page.inner_text("#s"), "")
+        self.tap(page, "trip")
+        self.shown(page, "trip page")
+
+    def test_menu_B1_rows_damaged_first_then_newest_with_utc_dates(self):
+        menu = self.pages_home()
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                _, page = self.opened(engine, "m=" + menu)
+                self.assertEqual(self.rows(page), [["text", "old (damaged)"], ["button", "trip, 2026-12-23"],
+                                                   ["button", "costs, 2026-12-22"]])
+                self.assertTrue(page.locator("#app").is_hidden())
+                self.assertTrue(page.locator("#all").is_hidden())
+                self.assertEqual(page.inner_text("#s"), "")
+
+    def test_menu_B2_open_a_page_go_back_open_another(self):
+        menu = self.pages_home()
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                _, page = self.opened(engine, "m=" + menu)
+                self.walk(page)
+                self.assertEqual(len([u for u in page.requests if u.endswith("/pages")]), 1)
+
+    def test_menu_B3_every_answer_has_its_text(self):
+        def error(code, name="x"):
+            return (code, json.dumps({"error": name}))
+
+        cases = [((200, '{"pages":[]}'), "No pages yet. Ask the agent for one."),
+                 (error(400), INVALID_LINK), (error(401, "init_expired"), OLD_SCREEN),
+                 (error(401, "not_allowlisted"), "Denied. Only the allowed Telegram user can open this."),
+                 (error(403), "This device is not allowed to open the viewer."), (error(404), DEAD_LINK),
+                 (error(429), "Too many tries. Wait a moment, then tap the button again."),
+                 (error(503), "Not ready. Tap the button again in a moment."),
+                 (error(421), WRONG % 421), (error(500), WRONG % 500),
+                 ("abort", "The viewer did not answer. Check the connection, then tap the button again.")]
+        for engine in ENGINES:
+            for answer, text in cases:
+                with self.subTest(engine=engine, answer=answer):
+                    _, page = self.opened(engine, "m=" + "0" * 32, answer=answer)
+                    self.said(page, text)
+                    self.assertEqual(page.locator("#list button").count(), 0)
+                    self.assertTrue(page.locator("#app").is_hidden())
+
+    def test_menu_B4_a_refused_page_leaves_the_list_usable(self):
+        menu = self.pages_home()
+        cases = [(401, "init_expired", OLD_SCREEN),
+                 (404, "gone", "This page is no longer stored. Ask the agent for it again.")]
+        for engine in ENGINES:
+            for status, error, text in cases:
+                with self.subTest(engine=engine, status=status):
+                    _, page = self.opened(engine, "m=" + menu)
+                    page.route("**/session", lambda route: route.fulfill(
+                        status=status, content_type="application/json", body=json.dumps({"error": error})))
+                    self.tap(page, "costs")
+                    self.said(page, text)
+                    self.assertTrue(page.locator("#list").is_visible())
+                    self.assertTrue(page.locator("#app").is_hidden())
+                    page.unroute("**/session")
+                    self.tap(page, "trip")
+                    self.shown(page, "trip page")
+
+    def test_menu_B5_a_page_from_the_list_learns_nothing(self):
+        menu = self.pages_home()
+        script = ("const t=(n,f)=>{try{out[n]=String(f())}catch(e){out[n]=e.name}};"
+                  "t('doc',()=>parent.document.title);t('list',()=>parent.document.getElementById('list').textContent);"
+                  "t('storage',()=>parent.sessionStorage.length);t('own',()=>sessionStorage.length);"
+                  "out.referrer=document.referrer;")
+        self.put("probe", probe_page(script), 24)
+        sandbox = [attr("allow-same-origin"), sandbox_header("allow-same-origin")]
+        referrer = [("shell", "body", ' referrerpolicy="no-referrer"', ""),
+                    ("shell", "header", ("Referrer-Policy", "no-referrer"), "unsafe-url")]
+        for engine in ENGINES:
+            for run, loosen in (("real", []), ("control", sandbox), ("referrer", referrer)):
+                with self.subTest(engine=engine, run=run):
+                    viewer, page = self.opened(engine, "m=" + menu, loosen)
+                    self.tap(page, "probe")
+                    inner = page.frame_locator("#app")
+                    inner.locator("#go").click(timeout=5000)
+                    inner.locator("#r:not(:empty)").wait_for(timeout=5000)
+                    got = json.loads(inner.locator("#r").inner_text())
+                    self.assertEqual(len(viewer.applied), len(loosen))
+                    if run == "real":
+                        self.assertEqual(got, {"doc": "SecurityError", "list": "SecurityError",
+                                               "storage": "SecurityError", "own": "SecurityError", "referrer": ""})
+                    elif run == "control":
+                        self.assertIn("costs", got["list"])
+                    else:
+                        self.assertIn("/launch?m=", got["referrer"])
+
+    def test_menu_B7_a_chat_link_is_as_before_and_m_wins(self):
+        menu = self.pages_home()
+        with open(os.path.join(self.folder("costs"), "artifact.json")) as f:
+            link = "a=costs&k=" + json.load(f)["key"]
+        for engine in ENGINES:
+            with self.subTest(engine=engine, link="chat"):
+                _, page = self.opened(engine, link)
+                self.said(page, "Signed in.")
+                self.assertEqual(page.frame_locator("#app").locator("p").inner_text(timeout=5000), "costs page")
+                self.assertEqual(page.locator("#list button").count(), 0)
+                self.assertTrue(page.locator("#all").is_hidden())
+                self.assertEqual([u for u in page.requests if u.endswith("/pages")], [])
+            with self.subTest(engine=engine, link="both"):
+                _, page = self.opened(engine, link + "&m=" + menu)
+                self.assertEqual(len(self.rows(page)), 3)
+                self.assertTrue(page.locator("#app").is_hidden())
+                self.assertEqual([u for u in page.requests if u.endswith("/session")], [])
+
+    def test_menu_B7b_a_chat_link_without_an_answer_says_what_it_said_before(self):
+        self.put("costs", "<p>costs page</p>")
+        with open(os.path.join(self.folder("costs"), "artifact.json")) as f:
+            query = "a=costs&k=" + json.load(f)["key"]
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                viewer = self.viewer()
+                page = self.tab(engine)
+                page.route("**/session", lambda route: route.abort())
+                page.goto("%s/launch?%s" % (viewer.origin, query))
+                self.said(page, "Denied. Ask for a new button.")
+
+    def test_menu_B8_nothing_is_stored_in_the_browser(self):
+        with open(os.path.join(ROOT, "viewer", "shell.js"), encoding="utf-8") as f:
+            source = f.read()
+        for word in ("localStorage", "sessionStorage", "indexedDB", "caches", "cookie"):
+            self.assertNotIn(word, source)
+        menu = self.pages_home()
+        secrets_ = [menu, "costs", "trip"]
+        for name in ("costs", "trip"):
+            with open(os.path.join(self.folder(name), "artifact.json")) as f:
+                secrets_.append(json.load(f)["key"])
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                _, page = self.opened(engine, "m=" + menu)
+                self.walk(page)
+                stored = page.evaluate("JSON.stringify([Object.entries(localStorage),"
+                                       "Object.entries(sessionStorage),document.cookie])")
+                for value in secrets_:
+                    self.assertNotIn(value, stored)
+
+    def test_menu_B9_a_malformed_list_is_refused_whole(self):
+        good = {"name": "a", "key": "0" * 32, "date": 1}
+
+        def items(*found):
+            return json.dumps({"pages": list(found)})
+
+        bodies = ["not json", "[]", json.dumps({"pages": [], "x": 1}), json.dumps({"pages": {}}),
+                  items(*[good] * 101), items(dict(good, name="<b>")), items(dict(good, name="A")),
+                  items(dict(good, key="0" * 31)), items(dict(good, date="1")), items(dict(good, date=-1)),
+                  items(dict(good, date=1.5)), items(dict(good, date=253402300800)), items(dict(good, x=1)),
+                  items({"name": "a", "key": None}), items(good, dict(good, name="A"))]
+        for engine in ENGINES:
+            for body in bodies:
+                with self.subTest(engine=engine, body=body[:80]):
+                    _, page = self.opened(engine, "m=" + "0" * 32, answer=(200, body))
+                    self.said(page, WRONG % 200)
+                    self.assertEqual(page.locator("#list button").count(), 0)
+                    self.assertTrue(page.locator("#app").is_hidden())
 
 
 if __name__ == "__main__":
