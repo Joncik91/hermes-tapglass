@@ -31,7 +31,7 @@ DELETED_PART = ('"%s" is off the list and its old buttons no longer open anythin
 NOT_DELETED = '"%s" could not be deleted (%s). Nothing changed.'
 LISTED = "List sent."
 LISTED_MORE = " No button for: %s. Send /tapglass open NAME, or delete NAME for a damaged one."
-USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]."
+USAGE = "Usage: /tapglass [list|open NAME|restore NAME [N]|delete NAME|menu on|menu off|on|off|status|setup|app PORT]."
 
 
 def names_line(names):
@@ -172,7 +172,7 @@ class C(test_tool.P):
         self.start()
         self.assertEqual(self.command("bogus"), USAGE)
         self.assertEqual(self.ctx.commands and USAGE[len("Usage: /tapglass "):-1],
-                         "[list|open NAME|restore NAME [N]|delete NAME|on|off|status|setup|app PORT]")
+                         "[list|open NAME|restore NAME [N]|delete NAME|menu on|menu off|on|off|status|setup|app PORT]")
 
     # ---- restore
     def test_G3_restore_alone_lists_the_versions_by_number(self):

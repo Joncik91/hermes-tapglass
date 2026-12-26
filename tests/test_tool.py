@@ -411,7 +411,7 @@ class P(L):
         seen = records.getvalue() + errors.getvalue()
         for secret in (key, "launch?a=", "SECRET-PAGE", "Traceback"):
             self.assertNotIn(secret, seen)
-        self.assertEqual(self.ctx.patterns, [NEW_PATTERN])
+        self.assertEqual(self.ctx.patterns, [NEW_PATTERN, r"launch\?m=[0-9a-f]{32}"])
         self.assertTrue(re.search(self.ctx.patterns[0], "button " + url))
 
     def test_B4_the_tool_takes_only_name_and_html(self):
