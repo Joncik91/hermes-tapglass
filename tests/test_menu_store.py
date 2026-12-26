@@ -172,6 +172,67 @@ class Key(Home):
                 self.assertEqual(mode(self.menu(home)), 0o600)
 
 
+class Cleanup(Home):
+    @unittest.skipUnless(POSIX, "POSIX modes and links")
+    def test_A17_an_unsafe_folder_refuses_the_list(self):
+        def wide(m):
+            def change(tap):
+                os.chmod(tap, m)
+                return lambda: os.chmod(tap, 0o700)
+            return change
+
+        def linked(tap):
+            real = os.path.join(self.tmp, "moved-%d" % self.count)
+            os.rename(tap, real)
+            os.symlink(real, tap)
+
+            def back():
+                os.remove(tap)
+                os.rename(real, tap)
+            return back
+
+        for label, change in (("0750", wide(0o750)), ("0701", wide(0o701)), ("link", linked)):
+            with self.subTest(label):
+                home = self.home()
+                self.three(home)
+                menu = store.menu_on(home)
+                tap = os.path.join(home, "tapglass")
+                kept = read(self.menu(home))
+                back = change(tap)
+                modes = (mode(os.path.realpath(tap)), mode(self.menu(home)))
+                with mock.patch.object(store, "artifacts", wraps=store.artifacts) as listing:
+                    with self.assertRaisesRegex(core.PageError, "refusing unsafe store directory"):
+                        store.pages(home, 7, menu)
+                self.assertEqual(listing.call_count, 0)
+                self.assertEqual((mode(os.path.realpath(tap)), mode(self.menu(home))), modes)
+                self.assertEqual(read(self.menu(home)), kept)
+                back()
+                self.assertEqual(store.pages(home, 7, menu), self.expected(home))
+
+    @unittest.skipUnless(POSIX, "POSIX modes and links")
+    def test_A18_menu_on_does_not_follow_a_link_to_narrow_the_mode(self):
+        home = self.home()
+        store.menu_on(home)
+        outside = os.path.join(self.tmp, "outside")
+        other = raw("0123456789abcdef0123456789abcdef")
+        write(outside, other)
+        os.chmod(outside, 0o644)
+        lookup = store._menu_key
+
+        def then_swap(path):
+            found = lookup(path)
+            os.remove(path)
+            os.symlink(outside, path)
+            return found
+
+        with mock.patch.object(store, "_menu_key", then_swap):
+            with self.assertRaises(core.PageError):
+                store.menu_on(home)
+        self.assertEqual(mode(outside), 0o644)
+        self.assertEqual(read(outside), other)
+        self.assertTrue(os.path.islink(self.menu(home)))
+
+
 class Listing(Home):
     def test_A13_a_page_deleted_after_the_listing_is_left_out(self):
         home = self.home()

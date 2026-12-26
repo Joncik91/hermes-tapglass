@@ -80,7 +80,7 @@ class Config:
         self.audit = []                              # short reason strings, bounded
         self.lock = threading.Lock()
         self.tickets = {}                            # ticket -> (uid, name, key, expiry)
-        self.rate = []                               # times of counted /session requests
+        self.rate = []                               # times of counted /session and /pages requests
 
     def note(self, reason):
         with self.lock:
