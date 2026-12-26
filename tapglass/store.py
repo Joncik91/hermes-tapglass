@@ -550,12 +550,19 @@ def menu_on(home):
             _check_dir(tap, create=True)
             stored = _menu_key(path)
             if stored is not None:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
                 try:
-                    st = os.lstat(path)
-                    if os.name == "posix" and stat.S_IMODE(st.st_mode) & 0o077:
-                        os.chmod(path, 0o600)
+                    fd = os.open(path, flags)
                 except OSError as e:
                     raise core.PageError(type(e).__name__) from None
+                try:
+                    st = os.fstat(fd)
+                    if os.name == "posix" and stat.S_IMODE(st.st_mode) & 0o077:
+                        os.chmod(fd, 0o600)
+                except OSError as e:
+                    raise core.PageError(type(e).__name__) from None
+                finally:
+                    os.close(fd)
                 return stored
             try:
                 st = os.lstat(path)
@@ -580,7 +587,9 @@ def pages(home, uid, menu_key):
     PageError when the menu file is absent or damaged or the key is wrong; it reads no page then."""
     if not isinstance(menu_key, str):
         raise core.PageError("bad menu key")
-    path = os.path.join(home, "tapglass", "menu.json")
+    tap = os.path.join(home, "tapglass")
+    _check_dir(tap, create=False)
+    path = os.path.join(tap, "menu.json")
     stored = _menu_key(path)
     if stored is None:
         raise core.PageError("no usable menu file")

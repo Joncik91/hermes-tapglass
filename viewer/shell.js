@@ -18,6 +18,7 @@
 
   var hideFrame = function () { frame.src = ''; frame.hidden = true; };
   var showList = function () { list.hidden = false; frame.hidden = true; all.hidden = true; };
+  var newest = 0;
 
   var post = function (path, body, done) {
     fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -146,7 +147,11 @@
 
   var signIn = function (n, k) {
     hideFrame();
-    post('/session', { name: n, key: k, init_data: initData }, sessionAnswer);
+    var mine = ++newest;
+    post('/session', { name: n, key: k, init_data: initData }, function (res) {
+      if (mine !== newest) { return; }
+      sessionAnswer(res);
+    });
   };
 
   all.onclick = function () {
