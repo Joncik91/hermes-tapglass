@@ -16,7 +16,7 @@
   var NAME = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
   var HEX = /^[0-9a-f]{32}$/;
 
-  var hideFrame = function () { frame.src = ''; frame.hidden = true; };
+  var hideFrame = function () { if (frame.getAttribute('src')) frame.src = ''; frame.hidden = true; };
   var showList = function () { list.hidden = false; frame.hidden = true; all.hidden = true; };
   var newest = 0;
 

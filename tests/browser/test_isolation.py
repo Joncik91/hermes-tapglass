@@ -426,6 +426,27 @@ class Menu(Base):
         self.tap(page, "trip")
         self.shown(page, "trip page")
 
+    def test_menu_B10_the_first_page_is_loaded_without_blanking_the_frame_first(self):
+        # blanking an empty frame just before loading it left WebKit on about:blank in some loads
+        menu = self.pages_home()
+        watch = ("window.__srcs=[];const d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,'src');"
+                 "Object.defineProperty(HTMLIFrameElement.prototype,'src',{get:d.get,"
+                 "set:function(v){window.__srcs.push(v);d.set.call(this,v)}});")
+        for engine in ENGINES:
+            with self.subTest(engine=engine, path="button"):
+                viewer = self.viewer()
+                page = self.tab(engine, init_script=watch)
+                page.goto(self.launch_url(viewer, "<p>hello</p>"))
+                until(page, "document.getElementById('s').textContent==='Signed in.'")
+                self.assertEqual([v.split("?")[0] for v in page.evaluate("window.__srcs")], ["/app/page"])
+            with self.subTest(engine=engine, path="list"):
+                viewer = self.viewer()
+                page = self.tab(engine, init_script=watch)
+                page.goto("%s/launch?m=%s" % (viewer.origin, menu))
+                self.tap(page, "costs")
+                self.shown(page, "costs page")
+                self.assertEqual([v.split("?")[0] for v in page.evaluate("window.__srcs")], ["/app/page"])
+
     def test_menu_B1_rows_damaged_first_then_newest_with_utc_dates(self):
         menu = self.pages_home()
         for engine in ENGINES:
