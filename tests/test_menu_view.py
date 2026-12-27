@@ -235,9 +235,9 @@ class Gates(View):
 
         self.start(bot_id_reader=no_bot)
         self.assertEqual(self.pages(menu), (503, {"error": "not_ready"}))
-        self.start(ts_login="me@example.com")
+        self.start(ts_login="me@github")
         self.assertEqual(self.pages(menu), (403, {"error": "identity"}))
-        self.assertEqual(self.pages(menu, headers={"Tailscale-User-Login": "me@example.com"})[0], 200)
+        self.assertEqual(self.pages(menu, headers={"Tailscale-User-Login": "me@github"})[0], 200)
 
     def test_A14_no_key_reaches_a_log_or_stderr(self):
         menu = self.three()
