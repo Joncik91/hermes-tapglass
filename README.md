@@ -14,6 +14,8 @@ network.
 - `tapglass_app` sends a lasting button for your own web app on the same
   link, private to your tailnet. `/tapglass app PORT` sends the same button
   without waiting for the agent ([Usage](docs/USAGE.md#apps)).
+- `/tapglass menu on` puts a permanent **Pages** button next to the message
+  box in your chat, which opens a list of the stored pages.
 - Nothing is public: the viewer listens on `127.0.0.1` only. Tailscale Serve
   makes it reachable to your tailnet. Funnel is refused.
 - Pages run in a sandbox: no network, no forms, no popups, no navigation.
@@ -22,12 +24,13 @@ network.
   the button through your bot, and the page on your phone loads Telegram's
   script from telegram.org.
 
-**Status:** early release (0.4.0). Tested on Linux with an Android phone,
+**Status:** early release (0.5.0). Tested on Linux with an Android phone,
 including the lasting page button, with a tap the next day (23 and 24
-December 2026). Updating a page behind an old button and the list, open,
-restore and delete commands are covered by automated tests, not tried on a
-phone. iPhone is not tested. macOS and Windows pass the automated tests in CI
-and are not yet tested live.
+December 2026), and the menu button's list and pages (27 December 2026).
+Updating a page behind an old button and the list, open, restore and delete
+commands are covered by automated tests, not tried on a phone. iPhone is not
+tested. macOS and Windows pass the automated tests in CI and are not yet
+tested live.
 
 **Read [SECURITY.md](SECURITY.md) first.** The viewer runs inside the Hermes
 gateway, as the Hermes user. A tricked agent, or anyone who exploits a flaw in

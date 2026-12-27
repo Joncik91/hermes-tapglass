@@ -132,6 +132,39 @@ operator rights, and an operator can also turn on Funnel, which exposes a port
 to the public internet. That is why Tapglass only reads, and the one line that
 exposes a port is typed by a person.
 
+## The menu button
+
+`/tapglass menu on` puts a permanent **Pages** button next to the message box
+in the allowed user's chat. It changes one bot setting, only on the typed
+command and only in that chat. The button opens a list of the stored pages;
+opening a page from it needs the same Telegram sign-in as a page button. The
+bot token is still not read.
+
+Know these limits:
+
+1. **The menu link has no expiry, and it is worth more than a page link.**
+   With a fresh sign-in of the allowed user it gives **every page**. Sending
+   `/tapglass menu off` removes the button, but **does not remove the link**.
+   The link alone opens nothing; it still needs a Telegram sign-in. To make it
+   worthless: delete `tapglass/menu.json` in the Hermes home (you can ask your
+   agent to), then send `/tapglass menu on`, which makes a new key.
+   `/tapglass off` closes everything at once. Neither takes back page keys a
+   list already handed out; `/tapglass delete NAME` does that per page.
+2. **A sign-in can be replayed with it.** An intercepted sign-in plus the menu
+   link can be replayed for up to 300 seconds — then for all pages instead of
+   one.
+3. **While the viewer is down, another local account could take its port.** A
+   tap then hands it the link and a sign-in. This applies to every button
+   today, but a permanent button will be tapped more often.
+4. **The key is no secret from the agent or the Hermes user:** it is in
+   `tapglass/menu.json`. Nothing here protects against them.
+
+Removing or disabling the plugin does not remove the button: Telegram keeps the
+setting, and the button then opens nothing. Send `/tapglass menu off` first (see
+[MAINTENANCE.md](docs/MAINTENANCE.md#uninstall)). `menu off` sets the bot's
+default menu button, which is the command list unless you set another one in
+@BotFather.
+
 ## Tested
 
 Linux was tested live with an Android phone on 0.1.0 and 0.2.0. iPhone has not
@@ -145,7 +178,10 @@ December 2026, with the lasting page button of 0.4.0 before release on an
 Android phone, a page button kept working, including a tap the next day.
 Updating a page behind an old button and the `/tapglass list`, `/tapglass
 open`, `/tapglass restore` and `/tapglass delete` commands are covered by
-automated tests, not tried on a phone. Longer periods and the other limits of
+automated tests, not tried on a phone. On 27 December 2026, with the menu
+button of 0.5.0 before release on an Android phone, the button's list and
+pages were tried; typing `/` showed no command list while the button was on.
+Longer periods and the other limits of
 app buttons are covered by automated tests or by no test.
 
 ## Privileges

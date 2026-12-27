@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- New command `/tapglass menu on`: a permanent **Pages** button next to the
+  message box in the allowed user's chat. Tapping it opens a list of the
+  stored pages; from there you open one. In that chat it takes the place of
+  the command list button; commands still work when you type them, and
+  `/help` lists them. `/tapglass menu off` gives the bot's default menu
+  button back. [Security](SECURITY.md#the-menu-button) tells what the menu
+  link is worth.
+
 ## 0.4.0 (2026-12-25)
 
 - Page buttons now keep working: a button can be tapped again and again, and

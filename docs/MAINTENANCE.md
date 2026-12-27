@@ -20,12 +20,24 @@ hermes gateway restart
 
 ## Uninstall
 
+First, if the menu button was ever on, send `/tapglass menu off`. Removing the
+plugin does not remove the button: Telegram keeps the setting.
+
+Then remove the plugin:
+
 ```sh
 hermes plugins remove tapglass
 hermes gateway restart
 ```
 
 Removing the plugin also removes its settings.
+
+If you uninstall without sending `/tapglass menu off` first, the button stays
+and opens nothing: install it again, send `/tapglass menu off`, and remove the
+plugin again.
+
+After that, `tapglass/menu.json` may be deleted. `menu off` removes the button, not the link: the key in that file stays
+valid until the file is deleted, and a reinstall would use it again.
 
 Stored pages stay in the `tapglass/artifacts` folder of your Hermes home (by
 default `~/.hermes/tapglass/artifacts`); they are kept when you uninstall.

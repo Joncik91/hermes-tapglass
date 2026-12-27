@@ -99,12 +99,64 @@ class Artifacts(unittest.TestCase):
                 self.assertIn(words, flat(read("docs/MAINTENANCE.md")) if "pages" in words else body)
 
     def test_R5_the_release_is_0_4_0_and_says_what_is_not_carried_over(self):
-        self.assertIn("\nversion: 0.4.0\n", read("plugin.yaml"))
+        self.assertIn("\nversion: 0.5.0\n", read("plugin.yaml"))
         entry = flat(section(read("CHANGELOG.md"), "0.4.0 (2026-12-25)"))
         for words in ("not carried over", "old buttons", "`/tapglass list`", "`/tapglass delete NAME`"):
             with self.subTest(words):
                 self.assertIn(words, entry)
-        self.assertIn("0.4.0", read("README.md"))
+        self.assertIn("0.5.0", read("README.md"))
+
+
+class MenuButtonDocs(unittest.TestCase):
+    """Spec M4, D1 to D5. V5 failed on the owner's phone (27 Dec 2026), so no page says typing / shows commands."""
+
+    def test_M4_D1_usage_names_both_commands_and_what_the_button_replaces(self):
+        usage = read("docs/USAGE.md")
+        firsts = [line.split("|")[1].strip() for line in usage.splitlines() if line.startswith("|")]
+        self.assertIn("`/tapglass menu on`", firsts)
+        self.assertIn("`/tapglass menu off`", firsts)
+        body = flat(usage)
+        for words in ("takes the place of the command list button", "when you type them", "`/help`"):
+            with self.subTest(words):
+                self.assertIn(words, body)
+        self.assertNotIn("typing `/` shows", body.lower())
+
+    def test_M4_D2_security_says_what_the_menu_link_is_worth(self):
+        body = flat(section(read("SECURITY.md"), "The menu button"))
+        for words in ("no expiry", "every page", "does not remove the link", "`tapglass/menu.json`",
+                      "`/tapglass menu on`", "`/tapglass off`", "300 seconds", "replayed", "port",
+                      "the agent", "one bot setting", "only in that chat", "bot token", "not read"):
+            with self.subTest(words):
+                self.assertIn(words, body)
+
+    def test_M4_D3_uninstall_turns_the_button_off_first(self):
+        body = section(read("docs/MAINTENANCE.md"), "Uninstall")
+        self.assertIn("/tapglass menu off", body)
+        self.assertLess(body.index("/tapglass menu off"), body.index("hermes plugins remove tapglass"))
+        for words in ("install it again", "`tapglass/menu.json`"):
+            with self.subTest(words):
+                self.assertIn(words, flat(body))
+
+    def test_M4_G1_uninstall_does_not_call_the_menu_link_dead(self):
+        body = flat(section(read("docs/MAINTENANCE.md"), "Uninstall"))
+        self.assertNotIn("worthless once the button is off", body)
+        self.assertIn("removes the button, not the link", body)
+        self.assertNotIn("worthless once", flat(read("SECURITY.md") + read("docs/USAGE.md") + read("CHANGELOG.md")))
+
+    def test_M4_D4_troubleshooting_covers_a_dead_button(self):
+        body = flat(read("docs/TROUBLESHOOTING.md"))
+        for words in ("`/tapglass menu on`", "Serve address", "allowed user", "the bot", "button opens nothing"):
+            with self.subTest(words):
+                self.assertIn(words, body)
+
+    def test_M4_D5_version_description_and_changelog(self):
+        plugin = read("plugin.yaml")
+        self.assertIn("\nversion: 0.5.0\n", plugin)
+        self.assertIn("menu button", re.search(r"^description: (.*)$", plugin, re.M).group(1))
+        entry = flat(section(read("CHANGELOG.md"), "0.5.0 (unreleased)"))
+        for words in ("`/tapglass menu on`", "`/tapglass menu off`", "command list button"):
+            with self.subTest(words):
+                self.assertIn(words, entry)
 
 
 class Truth(unittest.TestCase):
