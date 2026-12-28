@@ -28,11 +28,14 @@ send `/tapglass setup` after fixing a row.
 | `viewer is not answering (another server)` | another program holds the port, or an old plugin copy is still loaded: restart the gateway |
 | `viewer port 8787 is in use` in `agent.log` | free the port, or set `port` and point Serve at it |
 | `Telegram is not connected yet` | wait a moment, send `/tapglass` |
-| `Denied. Ask for a new button.` | the Telegram sign-in was too old or not from the allowed user, or the link is wrong: ask the agent for the page again (a correct tap on the same button opens it again) |
-| `This page is no longer stored. Ask the agent for it again.` | the page was deleted (`/tapglass delete NAME`): ask the agent to store and send it again |
+| `Denied. Ask for a new button.` | the Telegram sign-in was not accepted or not from the allowed user, the link is malformed, or the viewer did not answer: check the connection and tap again, or send `/tapglass` for a new button |
+| `This screen is too old. Close it and tap the button again.` | the screen was open for more than 300 seconds before the tap: close it and tap the button again |
+| `This page is no longer stored. Ask the agent for it again.` | the page was deleted (`/tapglass delete NAME`), or the link's key is wrong: ask the agent to store and send it again |
+| `This button's link is not valid` or `no longer valid` | the menu key changed or `tapglass/menu.json` is gone: send `/tapglass menu on` |
 | `{"error":"identity"}` instead of the page | the device's Tailscale login is not exactly `ts_login` |
 | `Not allowed.` | you are not the user in `allow`, or `allow` is missing (`agent.log` says `tapglass: config allow`) |
 | `Open this from the Telegram button` | the address was opened in a browser |
 | `No button: port 8787 is the Tapglass viewer` | that port is the viewer itself: give the tool your app's port |
 | `No button: Tapglass is off` | send `/tapglass on` first |
+| the menu button opens nothing | the Serve address, the bot or the allowed user changed since `/tapglass menu on`: send `/tapglass menu on` again |
 | the agent does not use the tool | ask it to use `tapglass_page` or `tapglass_app` |
