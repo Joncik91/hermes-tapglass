@@ -53,8 +53,8 @@ Tapglass writes to the Hermes log, `~/.hermes/logs/agent.log` (not
 3. Tap **Open NAME**. The page opens in Telegram.
 4. Tap the same button again. It opens the page again: a button keeps
    working. A tap is accepted only with a fresh Telegram sign-in (at most 300
-   seconds old) from the allowed user; a refused sign-in or a wrong link is
-   answered with `Denied. Ask for a new button.`
+   seconds old) from the allowed user. What a refused tap says is in
+   [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## Manual setup
 

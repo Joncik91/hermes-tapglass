@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.1 (2026-12-28)
+
+- New command `/tapglass menu on`: a permanent **Pages** button next to the
+  message box in the allowed user's chat. Tapping it opens a list of the
+  stored pages; from there you open one. In that chat it takes the place of
+  the command list button; commands still work when you type them, and
+  `/help` lists them. `/tapglass menu off` gives the bot's default menu
+  button back. [Security](SECURITY.md#the-menu-button) tells what the menu
+  link is worth.
+- The button is off until you send `/tapglass menu on`. Turning it on writes
+  a random key to `<Hermes home>/tapglass/menu.json`.
+- Upgrading from 0.4.0 keeps your stored pages, and their buttons keep
+  working. Before you uninstall, send `/tapglass menu off`: Telegram keeps
+  the button otherwise.
+
 ## 0.4.0 (2026-12-25)
 
 - Page buttons now keep working: a button can be tapped again and again, and

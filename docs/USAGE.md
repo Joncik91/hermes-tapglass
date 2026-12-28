@@ -22,11 +22,22 @@ same button, and you can list, reopen and delete them.
 | `/tapglass open NAME` | sends a button for the page NAME |
 | `/tapglass restore NAME [N]` | without N, lists the versions of NAME; with N, brings version N's text back as a new version |
 | `/tapglass delete NAME` | removes the page and all its versions; its old buttons open nothing |
+| `/tapglass menu on` | turns on a **Pages** button next to the message box, which opens a list of the stored pages |
+| `/tapglass menu off` | turns that button off again: this chat has the bot's default menu button back |
 | `/tapglass status` | shows whether the viewer is on, and how many pages are stored |
 | `/tapglass off` | closes the viewer, and keeps it closed after restarts |
 | `/tapglass on` | opens it again |
 | `/tapglass app PORT` | sends a button for an app already shared on that local port, with no agent step |
 | `/tapglass app` | sends one button per app already shared on this machine (at most 5), with no agent step |
+
+## The menu button
+
+Send `/tapglass menu on` to put a permanent **Pages** button next to the
+message box in this chat. It opens a list of the stored pages; from there you
+open one. In this chat it takes the place of the command list button, but the
+commands still work when you type them, and `/help` lists them. Send
+`/tapglass menu off` to have the bot's default menu button back. What the menu
+link is worth is in [SECURITY.md](../SECURITY.md#the-menu-button).
 
 ## Text, page or app?
 
